@@ -328,10 +328,37 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             (Path(tmpdir) / in_name).write_bytes(video_bytes)
             (Path(tmpdir) / srt_name).write_text(srt_text, encoding="utf-8")
 
-            # Safe subtitle style options from Settings
-            font_size = max(12, min(48, int(fields.get("fontSize", "22") or "22")))
-            margin_v = max(8, min(140, int(fields.get("marginV", "28") or "28")))
-            style = f"FontSize={font_size},PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=1,MarginV={margin_v}"
+            # Safe subtitle style options from Settings (color, box/outline, position, font!)
+            font_size = max(12, min(56, int(fields.get("fontSize", "22") or "22")))
+            margin_v = max(8, min(260, int(fields.get("marginV", "28") or "28")))
+            raw_color = fields.get("fontColor", "#FFFFFF").strip().lstrip("#")
+            if re.fullmatch(r"[0-9a-fA-F]{6}", raw_color):
+                rr, gg, bb = raw_color[0:2], raw_color[2:4], raw_color[4:6]
+                ass_primary = f"&H00{bb}{gg}{rr}".upper()
+            else:
+                ass_primary = "&H00FFFFFF"
+            box_mode = fields.get("boxMode", "outline")
+            if box_mode == "box":
+                border_style, outline, shadow, back_col = 3, 2, 0, "&H80000000"
+            else:
+                border_style, outline, shadow, back_col = 1, 2, 1, "&H00000000"
+            pos = fields.get("position", "bottom")
+            # ASS Alignment: 2=bottom-center, 5=middle-center, 8=top-center
+            if pos == "top":
+                align = 8
+            elif pos == "center":
+                align = 5
+            elif pos == "reels":
+                align = 2
+                margin_v = max(margin_v, 110)
+            else:
+                align = 2
+            font_name = re.sub(r"[^A-Za-z0-9 _-]+", "", fields.get("fontName", "Noto Sans Devanagari")).strip() or "Noto Sans Devanagari"
+            style = (
+                f"FontName={font_name},FontSize={font_size},PrimaryColour={ass_primary},"
+                f"OutlineColour=&H00000000,BackColour={back_col},BorderStyle={border_style},"
+                f"Outline={outline},Shadow={shadow},Alignment={align},MarginV={margin_v}"
+            )
             vf = f"subtitles={srt_name}:force_style='{style}'"
 
             cmd = [
@@ -361,6 +388,49 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def _handle_trim(self) -> None:
+        if not FFMPEG_PATH:
+            self._send_json({"ok": False, "error": "ffmpeg not found on this system"}, status=503)
+            return
+        tmpdir = tempfile.mkdtemp(prefix="tinyasr_trim_")
+        try:
+            fields, files = self._parse_multipart()
+            if "audio" not in files:
+                self._send_json({"ok": False, "error": "Missing audio/video upload"}, status=400)
+                return
+            start_sec = max(0.0, float(fields.get("startSec", "0") or "0"))
+            end_raw = fields.get("endSec", "").strip()
+            end_sec = float(end_raw) if end_raw else None
+            if end_sec is not None and end_sec <= start_sec:
+                self._send_json({"ok": False, "error": "End time must be greater than Start time"}, status=400)
+                return
+            orig_name, raw_bytes = files["audio"]
+            ext = Path(orig_name).suffix.lower()
+            if not ext or len(ext) > 10 or not ext[1:].isalnum():
+                ext = ".bin"
+            in_path = Path(tmpdir) / ("input" + ext)
+            out_path = Path(tmpdir) / "trimmed.wav"
+            in_path.write_bytes(raw_bytes)
+            cmd = [FFMPEG_PATH, "-y", "-ss", f"{start_sec:.3f}", "-i", str(in_path)]
+            if end_sec is not None:
+                cmd += ["-t", f"{(end_sec - start_sec):.3f}"]
+            cmd += ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(out_path)]
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+            if proc.returncode != 0:
+                err_msg = proc.stderr.decode("utf-8", "replace")[-400:]
+                self._send_json({"ok": False, "error": f"ffmpeg trim failed: {err_msg}"}, status=422)
+                return
+            safe_stem = re.sub(r'[<>:"/\\|?*]+', "_", Path(orig_name).stem) or "trimmed"
+            self._stream_file_response(out_path, "audio/wav", f"{safe_stem}-trim.wav")
+        except ValueError as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+        except subprocess.TimeoutExpired:
+            self._send_json({"ok": False, "error": "ffmpeg trim timed out"}, status=504)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/api/zip":
@@ -368,6 +438,9 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/burn-subs":
             self._handle_burn_subs()
+            return
+        if parsed.path == "/api/trim":
+            self._handle_trim()
             return
         if parsed.path != "/api/convert":
             self._send_json({"ok": False, "error": "Not found"}, status=404)

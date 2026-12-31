@@ -46,6 +46,7 @@ data class BatchItemUi(
     val speedRtf: Double?,
     val text: String,
     val error: String?,
+    val hasUri: Boolean = true,
 )
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -85,6 +86,16 @@ fun StudioScreen(
     onToggleAutoCleanCache: (Boolean) -> Unit,
     autoCheckUpdates: Boolean,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    autoStopMinutes: Int,
+    onUpdateAutoStopMinutes: (Int) -> Unit,
+    customFillers: String,
+    onUpdateCustomFillers: (String) -> Unit,
+    bookmarks: List<BookmarkItem>,
+    onAddBookmark: (Double, String) -> Unit,
+    onDeleteBookmark: (Int) -> Unit,
+    hasSavedBatchSession: Boolean,
+    onRestoreBatchSession: () -> Unit,
+    onDismissBatchSession: () -> Unit,
     hasNewUpdateBadge: Boolean,
     srtChars: Int,
     onUpdateSrtChars: (Int) -> Unit,
@@ -165,6 +176,9 @@ fun StudioScreen(
     batchRunning: Boolean,
     onAddBatchFiles: () -> Unit,
     onStartBatch: () -> Unit,
+    onRerunAllBatch: () -> Unit,
+    onRenameBatch: (Int, String) -> Unit,
+    onShareBatchFile: (Int, String) -> Unit,
     onSetBatchLang: (Int, String) -> Unit,
     onRetryBatch: (Int) -> Unit,
     onOpenBatch: (Int) -> Unit,
@@ -215,6 +229,17 @@ fun StudioScreen(
     var viewingRelease by remember { mutableStateOf<AppRelease?>(null) }
     var expandedBatchIds by remember { mutableStateOf(setOf<Int>()) }
     var openedBatchName by remember { mutableStateOf<String?>(null) }
+    var openedBatchId by remember { mutableStateOf<Int?>(null) }
+    var batchSearch by remember { mutableStateOf("") }
+    var batchFilter by remember { mutableStateOf("all") }
+    var renamingBatchItem by remember { mutableStateOf<BatchItemUi?>(null) }
+    var renameText by remember { mutableStateOf("") }
+    var showBookmarkDialog by remember { mutableStateOf(false) }
+    var bookmarkNote by remember { mutableStateOf("") }
+    var bookmarkSec by remember { mutableStateOf(0.0) }
+    var showCompareDialog by remember { mutableStateOf(false) }
+    var compareSnapA by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var localCustomFillers by remember(customFillers) { mutableStateOf(customFillers) }
 
     val shownText = remember(transcriptText, romanize) {
         if (romanize) ExportHelper.devanagariToRoman(transcriptText) else transcriptText
@@ -308,7 +333,7 @@ fun StudioScreen(
                 onToggleAutoScroll = onToggleAutoScroll,
                 onToggleAutoCleanCache = onToggleAutoCleanCache,
                 onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
-                onPickFile = { drawerScope.launch { drawerState.close() }; onPickFile() },
+                onPickFile = { drawerScope.launch { drawerState.close() }; openedBatchName = null; onPickFile() },
                 onOpenTeleprompter = { drawerScope.launch { drawerState.close() }; showTeleprompter = true },
                 onOpenStats = { drawerScope.launch { drawerState.close() }; showStats = true },
                 onOpenHistory = { drawerScope.launch { drawerState.close() }; showHistory = true },
@@ -412,6 +437,9 @@ fun StudioScreen(
                     GlassPill(if (batchRunning) "Running…" else "▶ Start", Color.White, pal, active = !batchRunning && batchItems.any { it.status == "queued" }) {
                         if (!batchRunning) onStartBatch()
                     }
+                    GlassPill("↻ Re-run All", pal.accentViolet, pal) {
+                        if (!batchRunning) onRerunAllBatch()
+                    }
                     GlassPill("Merge All", pal.accentEmerald, pal) {
                         onMergeBatch()
                         if (batchItems.any { it.status == "done" }) activeTab = "studio"
@@ -420,20 +448,55 @@ fun StudioScreen(
                     GlassPill("Clear", pal.accentRose, pal) {
                         expandedBatchIds = emptySet()
                         openedBatchName = null
+                        openedBatchId = null
                         onClearBatch()
                     }
                 }
+                // Auto-Save Batch Session Restore Banner
+                if (hasSavedBatchSession) {
+                    GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("💾 Restore last batch session?", color = pal.accentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            GlassPill("Restore", pal.accentEmerald, pal, onClick = onRestoreBatchSession)
+                            GlassPill("✕", pal.accentRose, pal, onClick = onDismissBatchSession)
+                        }
+                    }
+                }
+                // Search & Filter Pills in Batch Queue
+                OutlinedTextField(
+                    value = batchSearch,
+                    onValueChange = { batchSearch = it },
+                    label = { Text("Search batch filename or text…", fontSize = 11.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    listOf("all" to "All", "done" to "Done", "queued" to "Queued", "error" to "Error").forEach { (k, lbl) ->
+                        GlassPill(lbl, if (batchFilter == k) Color.White else pal.accentCyan, pal, active = batchFilter == k) { batchFilter = k }
+                    }
+                }
+                val visibleBatch = remember(batchItems.toList(), batchSearch, batchFilter) {
+                    val q = batchSearch.trim().lowercase()
+                    batchItems.filter { item ->
+                        (batchFilter == "all" || item.status == batchFilter) &&
+                            (q.isEmpty() || item.name.lowercase().contains(q) || item.text.lowercase().contains(q))
+                    }
+                }
                 GlassCard(pal, Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(20.dp)) {
-                    if (batchItems.isEmpty()) {
+                    if (visibleBatch.isEmpty()) {
                         Box(Modifier.fillMaxSize().padding(14.dp)) {
-                            Text("Tap '+ Add Files' to queue multiple audio/video files for offline Hindi/English transcription.", color = pal.textSecondary, fontSize = 13.5.sp)
+                            Text(
+                                if (batchItems.isEmpty()) "Tap '+ Add Files' to queue multiple audio/video files for offline Hindi/English transcription."
+                                else "No batch items match your search/filter.",
+                                color = pal.textSecondary, fontSize = 13.5.sp,
+                            )
                         }
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize().padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            itemsIndexed(batchItems, key = { _, it -> it.id }) { _, it ->
+                            itemsIndexed(visibleBatch, key = { _, it -> it.id }) { _, it ->
                                 val isDone = it.status == "done"
                                 val isOpen = isDone && expandedBatchIds.contains(it.id)
                                 val togglePreview = {
@@ -476,19 +539,22 @@ fun StudioScreen(
                                             val nextLang = when (it.langOverride) {
                                                 "auto" -> "hi"; "hi" -> "hi-Deva"; "hi-Deva" -> "en"; else -> "auto"
                                             }
+                                            GlassPill("✎", pal.accentAmber, pal) { renamingBatchItem = it; renameText = it.name }
                                             GlassPill("Lang: ${it.langOverride}", pal.accentAmber, pal) { onSetBatchLang(it.id, nextLang) }
                                             if (isDone) {
                                                 GlassPill(if (isOpen) "Hide" else "View", if (isOpen) Color.White else pal.accentCyan, pal, active = isOpen) { togglePreview() }
-                                                GlassPill("Open", pal.accentEmerald, pal) { openedBatchName = it.name; onOpenBatch(it.id); activeTab = "studio" }
-                                                GlassPill("↻ Re-run", pal.accentViolet, pal) { if (!batchRunning) onRetryBatch(it.id) }
+                                                GlassPill("Open", pal.accentEmerald, pal) { openedBatchId = it.id; openedBatchName = it.name; onOpenBatch(it.id); activeTab = "studio" }
+                                                if (it.hasUri) GlassPill("↻ Re-run", pal.accentViolet, pal) { if (!batchRunning) onRetryBatch(it.id) }
+                                                GlassPill(".TXT", pal.accentCyan, pal) { onShareBatchFile(it.id, "txt") }
+                                                GlassPill(".SRT", pal.accentAmber, pal) { onShareBatchFile(it.id, "srt") }
                                             }
-                                            if (it.status == "queued" && !batchRunning) {
+                                            if (it.status == "queued" && it.hasUri && !batchRunning) {
                                                 GlassPill("▶ Run", pal.accentCyan, pal) { onRetryBatch(it.id) }
                                             }
-                                            if (it.status == "error") GlassPill("↻ Retry", pal.accentCyan, pal) { if (!batchRunning) onRetryBatch(it.id) }
+                                            if (it.status == "error" && it.hasUri) GlassPill("↻ Retry", pal.accentCyan, pal) { if (!batchRunning) onRetryBatch(it.id) }
                                             GlassPill("✕", pal.accentRose, pal) {
                                                 expandedBatchIds = expandedBatchIds - it.id
-                                                if (openedBatchName == it.name) openedBatchName = null
+                                                if (openedBatchId == it.id) { openedBatchId = null; openedBatchName = null }
                                                 onRemoveBatch(it.id)
                                             }
                                         }
@@ -507,8 +573,8 @@ fun StudioScreen(
                                                     HorizontalDivider(color = pal.glassBorder)
                                                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                                         GlassPill("⧉ Copy", pal.accentCyan, pal) { onCopy(shownBatchTxt) }
-                                                        GlassPill("Open in Studio", pal.accentEmerald, pal) { openedBatchName = it.name; onOpenBatch(it.id); activeTab = "studio" }
-                                                        GlassPill("↻ Re-run", pal.accentViolet, pal) { if (!batchRunning) onRetryBatch(it.id) }
+                                                        GlassPill("Open in Studio", pal.accentEmerald, pal) { openedBatchId = it.id; openedBatchName = it.name; onOpenBatch(it.id); activeTab = "studio" }
+                                                        if (it.hasUri) GlassPill("↻ Re-run", pal.accentViolet, pal) { if (!batchRunning) onRetryBatch(it.id) }
                                                         GlassPill("▴ Hide", pal.accentAmber, pal) { togglePreview() }
                                                     }
                                                 }
@@ -522,25 +588,38 @@ fun StudioScreen(
                 }
             } else {
                 // ---------------- STUDIO VIEW ----------------
-                // Back to Batch Queue Banner (when opened from Batch Queue)
+                // Back to Batch Queue Banner (with ◀ / ▶ Prev/Next navigation!)
                 if (openedBatchName != null) {
+                    val curIdx = batchItems.indexOfFirst { it.id == openedBatchId }
                     GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             GlassPill("← Batch", Color.White, pal, active = true) { activeTab = "batch" }
+                            if (curIdx > 0) {
+                                GlassPill("◀", pal.accentCyan, pal) {
+                                    val prev = batchItems[curIdx - 1]
+                                    openedBatchId = prev.id; openedBatchName = prev.name; onOpenBatch(prev.id)
+                                }
+                            }
+                            if (curIdx >= 0 && curIdx < batchItems.lastIndex) {
+                                GlassPill("▶", pal.accentCyan, pal) {
+                                    val next = batchItems[curIdx + 1]
+                                    openedBatchId = next.id; openedBatchName = next.name; onOpenBatch(next.id)
+                                }
+                            }
                             Text(
                                 openedBatchName ?: "",
                                 color = pal.accentCyan,
-                                fontSize = 11.5.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            GlassPill("✕", pal.accentRose, pal) { openedBatchName = null }
+                            GlassPill("✕", pal.accentRose, pal) { openedBatchId = null; openedBatchName = null }
                         }
                     }
                 }
@@ -566,7 +645,7 @@ fun StudioScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Button(
-                            onClick = onToggleRecord,
+                            onClick = { if (!isRecording) openedBatchName = null; onToggleRecord() },
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = if (isRecording) pal.accentRose else pal.accentCyan),
                             modifier = Modifier.weight(1f).widthIn(min = 110.dp).height(42.dp),
@@ -577,7 +656,7 @@ fun StudioScreen(
                         if (isRecording) {
                             GlassPill(if (isRecPaused) "▶ Resume" else "❚❚ Pause", pal.accentAmber, pal, active = isRecPaused, onClick = onToggleRecPause)
                         }
-                        GlassPill("Upload", pal.accentViolet, pal, onClick = onPickFile)
+                        GlassPill("Upload", pal.accentViolet, pal) { openedBatchName = null; onPickFile() }
                         GlassPill("Clear", pal.accentRose, pal) { openedBatchName = null; onClear() }
                     }
                     if (hasMedia) {
@@ -588,8 +667,8 @@ fun StudioScreen(
                         ) {
                             GlassPill("↻ Re-run", pal.accentCyan, pal, onClick = onRerun)
                             if (hasWav) GlassPill("WAV", pal.accentEmerald, pal, onClick = onSaveWav)
-                            GlassPill("Replace", pal.accentViolet, pal, onClick = onPickFile)
-                            GlassPill("✕ Remove Media", pal.accentRose, pal, onClick = onRemoveMedia)
+                            GlassPill("Replace", pal.accentViolet, pal) { openedBatchName = null; onPickFile() }
+                            GlassPill("✕ Remove Media", pal.accentRose, pal) { openedBatchName = null; onRemoveMedia() }
                         }
                     }
                 }
@@ -646,8 +725,8 @@ fun StudioScreen(
                                 GlassPill("↻", if (isLooping) Color.White else pal.accentViolet, pal, active = isLooping, onClick = onToggleLoop)
                             }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                GlassPill("Replace", pal.accentViolet, pal, onClick = onPickFile)
-                                GlassPill("✕ Remove", pal.accentRose, pal, onClick = onRemoveMedia)
+                                GlassPill("Replace", pal.accentViolet, pal) { openedBatchName = null; onPickFile() }
+                                GlassPill("✕ Remove", pal.accentRose, pal) { openedBatchName = null; onRemoveMedia() }
                             }
                             Slider(
                                 value = playerPosSec.toFloat().coerceIn(0f, playerDurSec.toFloat()),
@@ -669,6 +748,8 @@ fun StudioScreen(
                     }
                     GlassPill("अ↔A", if (romanize) Color.White else pal.accentViolet, pal, active = romanize, onClick = onToggleRomanize)
                     GlassPill("✨ Clean", pal.accentAmber, pal, active = showCleanup) { showCleanup = !showCleanup; showSearch = false }
+                    GlassPill("★ Mark", pal.accentAmber, pal) { bookmarkSec = playerPosSec; bookmarkNote = ""; showBookmarkDialog = true }
+                    GlassPill("⇆ Diff", pal.accentCyan, pal) { showCompareDialog = true }
                     GlassPill("🔎 Find", pal.accentEmerald, pal, active = showSearch) { showSearch = !showSearch; showCleanup = false }
                     if (viewMode == "edit") {
                         if (canUndo) GlassPill("↶", pal.accentCyan, pal, onClick = onUndo)
@@ -679,10 +760,36 @@ fun StudioScreen(
                 }
 
                 if (showCleanup) {
-                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        GlassPill("No Fillers", pal.accentAmber, pal) { onUpdateText(ExportHelper.removeFillers(transcriptText)) }
-                        GlassPill("Fix Spaces", pal.accentCyan, pal) { onUpdateText(ExportHelper.fixPunctuationSpacing(transcriptText)) }
-                        GlassPill("। ↔ .", pal.accentViolet, pal) { onUpdateText(ExportHelper.swapDandaPeriod(transcriptText)) }
+                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            GlassPill("No Fillers", pal.accentAmber, pal) { onUpdateText(ExportHelper.removeFillers(transcriptText)) }
+                            GlassPill("Fix Spaces", pal.accentCyan, pal) { onUpdateText(ExportHelper.fixPunctuationSpacing(transcriptText)) }
+                            GlassPill("Auto-Cap", pal.accentEmerald, pal) { onUpdateText(ExportHelper.autoCapitalize(transcriptText)) }
+                            GlassPill("A→अ", pal.accentViolet, pal) { onUpdateText(ExportHelper.romanToDevanagariBasic(transcriptText)) }
+                            GlassPill("। ↔ .", pal.accentViolet, pal) { onUpdateText(ExportHelper.swapDandaPeriod(transcriptText)) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(
+                                value = localCustomFillers,
+                                onValueChange = { localCustomFillers = it; onUpdateCustomFillers(it) },
+                                label = { Text("Custom remove words (a,b)", fontSize = 10.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                            GlassPill("Remove", pal.accentRose, pal) {
+                                if (localCustomFillers.isNotBlank()) onUpdateText(ExportHelper.removeCustomWords(transcriptText, localCustomFillers))
+                            }
+                        }
+                    }
+                }
+                if (bookmarks.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        bookmarks.forEachIndexed { idx, bm ->
+                            GlassPill("★ ${fmtShort(bm.timeSec)} ${bm.note.take(12)}", pal.accentAmber, pal) {
+                                if (playerDurSec > 0.1) onSeekSec(bm.timeSec)
+                            }
+                            GlassPill("✕", pal.accentRose, pal) { onDeleteBookmark(idx) }
+                        }
                     }
                 }
 
@@ -791,10 +898,10 @@ fun StudioScreen(
                     val nextCopy = when (copyFormat) { "plain" -> "timed"; "timed" -> "md"; else -> "plain" }
                     GlassPill(copyFormat.uppercase(), pal.accentViolet, pal) { onSelectCopyFormat(nextCopy) }
                     GlassPill("★ Save", pal.accentAmber, pal, onClick = onSaveHistory)
-                    listOf("txt" to ".TXT", "srt" to ".SRT", "vtt" to ".VTT", "lrc" to ".LRC", "md" to ".MD", "json" to ".JSON").forEach { (ext, lbl) ->
+                    listOf("txt" to ".TXT", "srt" to ".SRT", "vtt" to ".VTT", "lrc" to ".LRC", "md" to ".MD", "pdf" to ".PDF", "json" to ".JSON").forEach { (ext, lbl) ->
                         val tint = when (ext) {
                             "txt" -> pal.accentCyan; "srt" -> pal.accentAmber; "vtt" -> pal.accentEmerald
-                            "lrc" -> pal.accentRose; "md" -> pal.accentViolet; else -> pal.accentCyan
+                            "lrc" -> pal.accentRose; "md" -> pal.accentViolet; "pdf" -> pal.accentAmber; else -> pal.accentCyan
                         }
                         GlassPill(lbl, tint, pal) { onExportExt(ext, true) }
                     }
@@ -931,6 +1038,12 @@ fun StudioScreen(
                         SettingToggle("Keep Screen On", keepScreenOn, pal, onToggleKeepScreenOn)
                         SettingToggle("Auto-Delete Old Cache", autoCleanCache, pal, onToggleAutoCleanCache)
                         SettingToggle("Auto-Check Updates (24h)", autoCheckUpdates, pal, onToggleAutoCheckUpdates)
+                        Text("Auto-Stop Recording Timer: ${if (autoStopMinutes == 0) "Off" else "${autoStopMinutes}m"}", color = pal.textPrimary, fontSize = 12.sp)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(0 to "Off", 5 to "5m", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (m, lbl) ->
+                                GlassPill(lbl, if (autoStopMinutes == m) Color.White else pal.accentAmber, pal, active = autoStopMinutes == m) { onUpdateAutoStopMinutes(m) }
+                            }
+                        }
                         Text("SRT Max Chars: $srtChars", color = pal.textPrimary, fontSize = 12.sp)
                         Slider(value = srtChars.toFloat(), onValueChange = { onUpdateSrtChars(it.toInt()) }, valueRange = 24f..80f)
 
@@ -1098,6 +1211,72 @@ fun StudioScreen(
                     }
                 },
                 confirmButton = { TextButton(onClick = { showHistory = false }) { Text("Close") } },
+            )
+        }
+
+        // Batch Inline Rename Dialog
+        renamingBatchItem?.let { target ->
+            AlertDialog(
+                onDismissRequest = { renamingBatchItem = null },
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
+                title = { Text("✎ Rename Batch Label", color = pal.accentAmber, fontWeight = FontWeight.Bold) },
+                text = {
+                    OutlinedTextField(value = renameText, onValueChange = { renameText = it }, label = { Text("Custom name for export") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        onRenameBatch(target.id, renameText)
+                        if (openedBatchId == target.id) openedBatchName = renameText.trim()
+                        renamingBatchItem = null
+                    }) { Text("Save", color = pal.accentEmerald) }
+                },
+                dismissButton = { TextButton(onClick = { renamingBatchItem = null }) { Text("Cancel") } },
+            )
+        }
+
+        // Add Bookmark Dialog
+        if (showBookmarkDialog) {
+            AlertDialog(
+                onDismissRequest = { showBookmarkDialog = false },
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
+                title = { Text("★ Bookmark @ ${fmtShort(bookmarkSec)}", color = pal.accentAmber, fontWeight = FontWeight.Bold) },
+                text = {
+                    OutlinedTextField(value = bookmarkNote, onValueChange = { bookmarkNote = it }, label = { Text("Note / Highlight") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                },
+                confirmButton = {
+                    TextButton(onClick = { onAddBookmark(bookmarkSec, bookmarkNote); showBookmarkDialog = false }) { Text("Save ★", color = pal.accentEmerald) }
+                },
+                dismissButton = { TextButton(onClick = { showBookmarkDialog = false }) { Text("Cancel") } },
+            )
+        }
+
+        // Diff / Compare Dialog (Snapshot A vs Current B)
+        if (showCompareDialog) {
+            AlertDialog(
+                onDismissRequest = { showCompareDialog = false },
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
+                title = { Text("⇆ Compare Outputs (A vs B)", color = pal.accentCyan, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassPill("Save Current as Snapshot A", pal.accentEmerald, pal) {
+                            compareSnapA = "A ($langMode · B$beam)" to shownText
+                        }
+                        if (compareSnapA == null) {
+                            Text("Tap 'Save Current as Snapshot A', then switch B1/B4 or Language, tap ↻ Re-run, and compare here!", color = pal.textSecondary, fontSize = 12.sp)
+                        } else {
+                            val (lblA, txtA) = compareSnapA!!
+                            Text("$lblA (${txtA.split(Regex("\\s+")).count { it.isNotBlank() }}w):", color = pal.accentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(10.dp)) {
+                                Text(txtA.take(500).ifBlank { "(Empty)" }, color = pal.textPrimary, fontSize = 11.5.sp, modifier = Modifier.padding(8.dp))
+                            }
+                            Text("Current B ($langMode · B$beam, ${shownText.split(Regex("\\s+")).count { it.isNotBlank() }}w):", color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(10.dp)) {
+                                Text(shownText.take(500).ifBlank { "(Empty)" }, color = pal.textPrimary, fontSize = 11.5.sp, modifier = Modifier.padding(8.dp))
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showCompareDialog = false }) { Text("Close") } },
             )
         }
     }

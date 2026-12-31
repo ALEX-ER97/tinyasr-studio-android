@@ -12,6 +12,11 @@
 -keep class com.tinyasr.studio.SegmentItem { *; }
 -keep class com.tinyasr.studio.TranscriptStats { *; }
 -keep class com.tinyasr.studio.RecordingService { *; }
+-keep class com.tinyasr.studio.QuickRecordWidget { *; }
+-keep class com.tinyasr.studio.QuickRecordWidgetSmall { *; }
+-keep class com.tinyasr.studio.QuickRecordTileService { *; }
+-keep class com.tinyasr.studio.PdfHelper { *; }
+-keep class com.tinyasr.studio.BookmarkItem { *; }
 -keep class com.tinyasr.studio.StudioPrefs { *; }
 -keep class com.tinyasr.studio.ui.BatchItemUi { *; }
 

@@ -124,6 +124,14 @@ class StudioPrefs(context: Context) {
         get() = sp.getBoolean("autoCheckUpdates", true)
         set(v) = sp.edit().putBoolean("autoCheckUpdates", v).apply()
 
+    var autoStopMinutes: Int
+        get() = sp.getInt("autoStopMinutes", 0) // 0=Off, 5/15/30/60
+        set(v) = sp.edit().putInt("autoStopMinutes", v).apply()
+
+    var customFillers: String
+        get() = sp.getString("customFillers", "") ?: ""
+        set(v) = sp.edit().putString("customFillers", v).apply()
+
     var lastUpdateCheckMs: Long
         get() = sp.getLong("lastUpdateCheckMs", 0L)
         set(v) = sp.edit().putLong("lastUpdateCheckMs", v).apply()
@@ -207,6 +215,7 @@ class StudioPrefs(context: Context) {
             .remove("srtChars").remove("srtDur").remove("fontSize").remove("glassAlpha")
             .remove("animateWaves").remove("autoDraft").remove("silencePause").remove("copyFormat")
             .remove("keepScreenOn").remove("autoScroll").remove("autoCleanCache").remove("autoCheckUpdates")
+            .remove("autoStopMinutes").remove("customFillers")
             .apply()
     }
 }

@@ -169,9 +169,11 @@
 
     <!-- STUDIO VIEW -->
     <main class="view-panel active" id="viewStudio">
-      <!-- Return to Batch Queue Banner (shown when viewing an item opened from Batch Queue) -->
+      <!-- Return to Batch Queue Banner (with ◀ Prev / Next ▶ file navigation!) -->
       <div class="batch-return-banner glass" id="batchReturnBanner" hidden>
         <button class="btn btn-sm btn-primary" id="btnBackToBatch">← Back to Batch Queue</button>
+        <button class="btn btn-sm" id="btnBatchPrev" title="Previous batch file">◀ Prev</button>
+        <button class="btn btn-sm" id="btnBatchNext" title="Next batch file">Next ▶</button>
         <span class="batch-return-name" id="batchReturnName"></span>
         <button class="btn btn-sm" id="btnDismissBatchReturn" title="Hide banner">✕</button>
       </div>
@@ -217,7 +219,10 @@
             <button class="btn btn-sm" id="btnToggleTimestamps" title="Toggle inline segment timestamps">Times</button>
             <button class="btn btn-sm" id="btnNewPara" title="Start a new paragraph">¶ Para</button>
             <button class="btn btn-sm" id="btnHinglish" title="Toggle Devanagari ↔ Roman Hinglish view">अ ↔ A</button>
-            <button class="btn btn-sm" id="btnCleanMenu" title="Smart Cleanup (Remove Fillers / Fix Punctuation / । ↔ .)">✨ Clean</button>
+            <button class="btn btn-sm" id="btnCleanMenu" title="Smart Cleanup (Fillers / Capitalize / Custom / । ↔ .)">✨ Clean</button>
+            <button class="btn btn-sm" id="btnBookmarkNow" title="Bookmark current playback timestamp">★ Mark</button>
+            <button class="btn btn-sm" id="btnTrimToggle" title="Offline Audio Trim / Clip before transcribe (FFmpeg)">✂ Trim</button>
+            <button class="btn btn-sm" id="btnCompare" title="Save Snapshot A & Compare A vs B (e.g. B1 vs B4)">⇆ Diff</button>
             <button class="btn btn-sm" id="btnUndo" title="Undo (Ctrl+Z)" hidden>↶</button>
             <button class="btn btn-sm" id="btnRedo" title="Redo (Ctrl+Y)" hidden>↷</button>
           </div>
@@ -249,9 +254,25 @@
           <span style="font-size:11.5px;font-weight:700;color:var(--c-amber);">Smart Cleanup:</span>
           <button class="btn btn-sm" id="btnRmFillers">Remove Fillers (um/uh/मतलब)</button>
           <button class="btn btn-sm" id="btnFixPunct">Fix Spacing &amp; Capitalize</button>
+          <button class="btn btn-sm" id="btnAutoCap">Auto-Capitalize</button>
+          <button class="btn btn-sm" id="btnRomanToDeva" title="Basic Roman Hinglish → Devanagari convert">A → अ</button>
           <button class="btn btn-sm" id="btnSwapDanda">। ↔ . Swap</button>
+          <input class="glass-input" id="customFillersInput" placeholder="Custom remove words (comma separated)" style="width:220px;height:30px;font-size:11.5px;" />
+          <button class="btn btn-sm" id="btnRmCustomFillers">Remove Custom</button>
           <button class="btn btn-sm" id="btnCloseCleanup">✕</button>
         </div>
+
+        <!-- Offline Audio Trim / Clip Bar (Local FFmpeg) -->
+        <div class="cleanup-bar" id="trimBar" hidden>
+          <span style="font-size:11.5px;font-weight:700;color:var(--c-cyan);">✂ Clip Range:</span>
+          <input class="glass-input" id="trimStartInput" placeholder="Start (00:00)" value="00:00" style="width:98px;height:30px;font-size:11.5px;" />
+          <input class="glass-input" id="trimEndInput" placeholder="End (01:00)" style="width:98px;height:30px;font-size:11.5px;" />
+          <button class="btn btn-sm btn-primary" id="btnTrimRun">Trim &amp; Transcribe</button>
+          <button class="btn btn-sm" id="btnCloseTrim">✕</button>
+        </div>
+
+        <!-- Saved Bookmarks / Highlights Strip -->
+        <div class="bookmarks-strip" id="bookmarksStrip" hidden></div>
 
         <!-- Custom Liquid Glass Audio / Video Player -->
         <div class="player-wrap" id="playerWrap">
@@ -326,10 +347,34 @@
           </div>
           <div class="dock-group">
             <button class="btn btn-sm btn-primary" id="btnBatchStart" disabled>▶ Start Queue</button>
+            <button class="btn btn-sm" id="btnBatchRerunAll" disabled title="Re-transcribe all finished/failed files with current settings">↻ Re-run All</button>
             <button class="btn btn-sm" id="btnBatchMerge" disabled>Merge All</button>
             <button class="btn btn-sm" id="btnBatchZip" disabled>Export .ZIP</button>
             <button class="btn btn-sm" id="btnBatchExportAll" disabled>.JSON</button>
             <button class="btn btn-sm btn-danger" id="btnBatchClear" disabled>Clear</button>
+          </div>
+        </div>
+
+        <!-- Auto-Saved Batch Session Restore Banner -->
+        <div class="draft-banner" id="batchRestoreBanner" hidden>
+          <span id="batchRestoreText">💾 Previous batch session found.</span>
+          <div class="dock-group">
+            <button class="btn btn-sm btn-primary" id="btnRestoreBatch">Restore Session</button>
+            <button class="btn btn-sm" id="btnDismissBatchRestore">Dismiss</button>
+          </div>
+        </div>
+
+        <!-- Batch Search & Status Filters -->
+        <div class="batch-filter-bar">
+          <div class="search-box" style="flex:1;min-width:180px;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input type="text" id="batchSearchInput" placeholder="Search batch filename or transcript…" />
+          </div>
+          <div class="segmented" id="batchFilterGroup" aria-label="Batch Filter">
+            <button class="seg-btn active" data-bfilter="all">All</button>
+            <button class="seg-btn" data-bfilter="done">Done</button>
+            <button class="seg-btn" data-bfilter="queued">Queued</button>
+            <button class="seg-btn" data-bfilter="error">Error</button>
           </div>
         </div>
 
@@ -366,6 +411,9 @@
         </div>
         <div class="dock-group">
           <button class="btn btn-sm btn-primary" id="btnRetryMt">↻ Retry Multi-Thread</button>
+        </div>
+        <div id="diagHelpNote" style="font-size:11px;color:var(--text-2);line-height:1.45;">
+          Tip: If stuck on <strong>1T</strong>, always open via <code>http://127.0.0.1:8765/</code> (not <code>file://</code>), keep COOP/COEP headers enabled in <code>server.py</code>, and test in latest Chrome / Edge.
         </div>
       </div>
 
@@ -443,10 +491,53 @@
         <div class="setting-row">
           <div class="setting-label"><span>Burn-in Bottom Margin</span><small>Distance from bottom edge (px)</small></div>
           <div class="slider-wrap">
-            <input type="range" id="setBurnMargin" min="12" max="100" step="4" value="28" />
+            <input type="range" id="setBurnMargin" min="12" max="220" step="4" value="28" />
             <span class="slider-val" id="valBurnMargin">28px</span>
           </div>
         </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Burn-in Text Color</span><small>Subtitle font color on MP4</small></div>
+          <input type="color" id="setBurnColor" value="#ffffff" style="width:46px;height:30px;border:none;border-radius:8px;cursor:pointer;background:transparent;" />
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Burn-in Style</span><small>Outline or semi-transparent box</small></div>
+          <select class="glass-select" id="setBurnBox" style="width:150px;">
+            <option value="outline">Outline + Shadow</option>
+            <option value="box">Dark Box</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Burn-in Position</span><small>Reels Lower = above Instagram UI</small></div>
+          <select class="glass-select" id="setBurnPos" style="width:150px;">
+            <option value="bottom">Bottom</option>
+            <option value="reels">Reels Lower</option>
+            <option value="center">Center</option>
+            <option value="top">Top</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Burn-in Font</span><small>Devanagari-friendly font</small></div>
+          <select class="glass-select" id="setBurnFont" style="width:165px;">
+            <option value="Noto Sans Devanagari">Noto Sans Devanagari</option>
+            <option value="Nirmala UI">Nirmala UI (Windows)</option>
+            <option value="Inter">Inter</option>
+            <option value="Arial">Arial</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Custom Find-Replace Dictionary Auto-Fix -->
+      <div class="setting-section">
+        <h3>Custom Dictionary Auto-Fix</h3>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input class="glass-input" id="dictFromInput" placeholder="Wrong (e.g. death node)" />
+          <input class="glass-input" id="dictToInput" placeholder="Fix (e.g. Death Note)" />
+        </div>
+        <div class="dock-group">
+          <button class="btn btn-sm btn-primary" id="btnDictAdd">+ Add Rule</button>
+          <button class="btn btn-sm" id="btnDictApply">Apply Now</button>
+        </div>
+        <div id="dictRulesList" style="display:flex;flex-direction:column;gap:6px;"></div>
       </div>
 
       <!-- Context Biasing + Saved Profiles -->
@@ -624,6 +715,30 @@
     </div>
   </div>
 
+  <!-- Diff / Compare View Modal (B1 vs B4, hi vs hi-Deva) -->
+  <div class="modal-backdrop" id="compareModal">
+    <div class="modal-card glass" style="width:min(780px,96vw);">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <h2 style="margin:0;font-size:16.5px;color:var(--c-cyan);">⇆ Diff / Compare View</h2>
+        <div class="dock-group">
+          <button class="btn btn-sm btn-primary" id="btnSaveSnapA">Save Snapshot A</button>
+          <button class="btn btn-icon btn-sm" id="btnCloseCompare">✕</button>
+        </div>
+      </div>
+      <div id="compareMeta" style="font-size:12px;color:var(--text-2);">Save Snapshot A, then re-run with another Beam/Language to compare side-by-side!</div>
+      <div class="compare-grid">
+        <div class="compare-col">
+          <div class="compare-head" id="compareHeadA">Snapshot A (Empty)</div>
+          <div class="compare-body" id="compareBodyA"></div>
+        </div>
+        <div class="compare-col">
+          <div class="compare-head" id="compareHeadB">Current Output (B)</div>
+          <div class="compare-body" id="compareBodyB"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Keyboard Shortcuts Modal -->
   <div class="modal-backdrop" id="shortcutsModal">
     <div class="modal-card glass">
@@ -636,6 +751,7 @@
       <div class="shortcut-row"><span>Re-run Transcription</span><kbd>Ctrl + Enter</kbd></div>
       <div class="shortcut-row"><span>Focus Search</span><kbd>Ctrl + K</kbd></div>
       <div class="shortcut-row"><span>Open Settings</span><kbd>Ctrl + ,</kbd></div>
+      <div class="shortcut-row"><span>Open Shortcuts Sheet</span><kbd>?</kbd></div>
       <div class="shortcut-row"><span>Live Caption Teleprompter</span><kbd>F</kbd></div>
       <div class="shortcut-row"><span>Download .TXT</span><kbd>Ctrl + S</kbd></div>
       <div class="shortcut-row"><span>Copy Text</span><kbd>Ctrl + Shift + C</kbd></div>

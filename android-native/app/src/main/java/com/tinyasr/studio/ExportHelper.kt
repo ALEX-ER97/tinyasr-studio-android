@@ -132,11 +132,23 @@ object ExportHelper {
             "[%02d:%02d.%02d] %s".format(mm, ss, cc, seg.text)
         }
 
-    fun toMarkdown(words: List<WordToken>, lang: String, maxChars: Int = 42, romanize: Boolean = false): String =
-        "# TinyASR Studio Transcript\n- **Language:** $lang\n\n---\n\n" +
+    fun toMarkdown(
+        words: List<WordToken>,
+        lang: String,
+        maxChars: Int = 42,
+        romanize: Boolean = false,
+        bookmarks: List<BookmarkItem> = emptyList(),
+    ): String {
+        val base = "# TinyASR Studio Transcript\n- **Language:** $lang\n\n---\n\n" +
             groupSegments(words, maxChars, romanize).joinToString("\n") {
                 "- `${fmtTime(it.start, '.').substring(3, 8)}` ${it.text}"
             }
+        if (bookmarks.isEmpty()) return base
+        val hl = bookmarks.joinToString("\n") {
+            "- ★ `${fmtTime(it.timeSec, '.').substring(3, 8)}` ${it.note}"
+        }
+        return "$base\n\n---\n\n## Highlights & Bookmarks\n\n$hl"
+    }
 
     fun toJson(words: List<WordToken>, lang: String, durationSec: Double, speedRtf: Double?, romanize: Boolean = false): String {
         val root = JSONObject()
@@ -166,6 +178,49 @@ object ExportHelper {
 
     fun swapDandaPeriod(text: String): String =
         if (text.contains('।')) text.replace('।', '.') else text.replace(Regex("""\.(\s|$)"""), "।$1")
+
+    fun autoCapitalize(text: String): String =
+        Regex("""(^\s*[a-z])|([.!?]\s+[a-z])""").replace(text) { it.value.uppercase() }
+
+    fun removeCustomWords(text: String, csv: String): String {
+        var out = text
+        csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { w ->
+            out = out.replace(Regex("""\b${Regex.escape(w)}\b""", RegexOption.IGNORE_CASE), "")
+        }
+        return out.replace(Regex("""[ \t]{2,}"""), " ").trim()
+    }
+
+    fun romanToDevanagariBasic(input: String): String {
+        val s = input.lowercase()
+        val pairs = listOf(
+            "shri" to "श्री", "chh" to "छ", "ksh" to "क्ष", "gya" to "ज्ञ", "kh" to "ख", "gh" to "घ",
+            "ch" to "च", "jh" to "झ", "th" to "थ", "dh" to "ध", "ph" to "फ", "bh" to "भ", "sh" to "श",
+            "ng" to "ंग", "ny" to "न्य", "aa" to "ा", "ee" to "ी", "oo" to "ू", "ai" to "ै", "au" to "ौ",
+            "k" to "क", "g" to "ग", "j" to "ज", "t" to "त", "d" to "द", "n" to "न", "p" to "प", "b" to "ब",
+            "m" to "म", "y" to "य", "r" to "र", "l" to "ल", "v" to "व", "w" to "व", "s" to "स", "h" to "ह",
+            "f" to "फ", "z" to "ज़", "q" to "क", "x" to "क्स", "a" to "ा", "i" to "ि", "u" to "ु",
+            "e" to "े", "o" to "ो", "c" to "क",
+        )
+        val leadMap = mapOf("ा" to "आ", "ि" to "इ", "ी" to "ई", "ु" to "उ", "ू" to "ऊ", "े" to "ए", "ै" to "ऐ", "ो" to "ओ", "ौ" to "औ")
+        val sb = StringBuilder()
+        var i = 0
+        while (i < s.length) {
+            val ch = s[i]
+            if (ch !in 'a'..'z') { sb.append(input[i]); i++; continue }
+            var matched = false
+            for ((k, v) in pairs) {
+                if (s.startsWith(k, i)) {
+                    if (i == 0 || s[i - 1] !in 'a'..'z') {
+                        if (k == "a" && i + 1 < s.length && s[i + 1] in 'a'..'z') sb.append("अ")
+                        else sb.append(leadMap[v] ?: v)
+                    } else sb.append(v)
+                    i += k.length; matched = true; break
+                }
+            }
+            if (!matched) { sb.append(ch); i++ }
+        }
+        return sb.toString()
+    }
 
     fun applyDictionary(text: String, rules: List<DictionaryRule>): String {
         var out = text

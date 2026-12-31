@@ -23,8 +23,11 @@ class RecordingService : Service() {
         const val ACTION_PAUSE = "com.tinyasr.studio.REC_PAUSE"
         const val ACTION_STOP = "com.tinyasr.studio.REC_STOP"
         const val BROADCAST_STOP = "com.tinyasr.studio.BROADCAST_STOP"
+        const val BROADCAST_PAUSE = "com.tinyasr.studio.BROADCAST_PAUSE"
         const val EXTRA_STATUS = "status_text"
     }
+
+    private var isPausedState = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -36,9 +39,12 @@ class RecordingService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_PAUSE -> {
-                updateNotification("Recording paused — tap to open")
+                isPausedState = true
+                ensureChannel()
+                updateNotification("Recording paused — tap Resume or open")
             }
             else -> {
+                isPausedState = false
                 ensureChannel()
                 val text = intent?.getStringExtra(EXTRA_STATUS) ?: "Recording offline (HI/EN)…"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -77,6 +83,11 @@ class RecordingService : Service() {
             Intent(BROADCAST_STOP).setPackage(packageName),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
+        val pauseBroadcast = PendingIntent.getBroadcast(
+            this, 2,
+            Intent(BROADCAST_PAUSE).setPackage(packageName),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -89,6 +100,7 @@ class RecordingService : Service() {
             .setContentText(text)
             .setContentIntent(openIntent)
             .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, if (isPausedState) "Resume" else "Pause", pauseBroadcast).build())
             .addAction(Notification.Action.Builder(null, "Stop", stopBroadcast).build())
             .build()
     }

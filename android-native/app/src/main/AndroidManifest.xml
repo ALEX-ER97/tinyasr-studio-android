@@ -62,6 +62,42 @@
             android:exported="false"
             android:foregroundServiceType="microphone" />
 
+        <!-- Quick Settings Tile (Notification Panel Pull-Down) -->
+        <service
+            android:name=".QuickRecordTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_btn_speak_now"
+            android:label="TinyASR Record"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- Home Screen Quick-Record Widgets (4×1 & 1×1) -->
+        <receiver
+            android:name=".QuickRecordWidget"
+            android:exported="true"
+            android:label="TinyASR Quick Record (Bar)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_bar" />
+        </receiver>
+        <receiver
+            android:name=".QuickRecordWidgetSmall"
+            android:exported="true"
+            android:label="TinyASR Quick Record (Icon)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_small" />
+        </receiver>
+
         <!-- FileProvider for APK updates & WAV sharing -->
         <provider
             android:name="androidx.core.content.FileProvider"

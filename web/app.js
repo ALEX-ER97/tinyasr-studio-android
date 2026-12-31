@@ -50,6 +50,11 @@ const DEFAULT_SETTINGS = {
   srtDur: 5,
   burnSize: 22,
   burnMargin: 28,
+  burnColor: "#ffffff",
+  burnBox: "outline",
+  burnPos: "bottom",
+  burnFont: "Noto Sans Devanagari",
+  customFillers: "",
   ctxTitle: "",
   ctxDesc: "",
   ctxCaption: "",
@@ -127,13 +132,151 @@ let batchJobSeq = 0;
 const batchResolvers = {};
 const expandedBatchIds = new Set();
 let openedBatchId = null;
+let batchSearchQuery = "";
+let batchFilter = "all";
+let bookmarks = [];
+let compareSnapA = null;
+const BATCH_SESSION_KEY = "tinyasr_batch_session_v1";
+const DICT_KEY = "tinyasr_dictionary_v1";
+
+function loadDictionary() {
+  try { return JSON.parse(localStorage.getItem(DICT_KEY) || "[]"); } catch { return []; }
+}
+function saveDictionary(list) {
+  try { localStorage.setItem(DICT_KEY, JSON.stringify(list)); } catch {}
+}
+function applyDictionaryRules(text) {
+  const rules = loadDictionary();
+  let out = text;
+  for (const r of rules) {
+    if (!r.from) continue;
+    try {
+      const re = new RegExp(r.from.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+      out = out.replace(re, r.to || "");
+    } catch {}
+  }
+  return out;
+}
+function renderDictionaryRules() {
+  const list = loadDictionary();
+  const box = $("dictRulesList");
+  if (!box) return;
+  if (!list.length) { box.innerHTML = `<div style="font-size:11px;color:var(--text-3);">No dictionary rules yet. Add e.g. <code>death node</code> → <code>Death Note</code>.</div>`; return; }
+  box.innerHTML = list.map((r, i) => `<div class="dict-rule-row"><span><strong>${esc(r.from)}</strong> → ${esc(r.to)}</span><button class="btn btn-sm btn-danger" onclick="window._delDictRule(${i})">✕</button></div>`).join("");
+}
+window._delDictRule = i => { const l = loadDictionary(); l.splice(i, 1); saveDictionary(l); renderDictionaryRules(); };
+
+function autoCapitalizeText(text) {
+  return text.replace(/(^\s*[a-z])|([.!?]\s+[a-z])/g, m => m.toUpperCase());
+}
+function romanToDevanagariBasic(input) {
+  // Practical lightweight Roman Hinglish → Devanagari transliterator (offline)
+  let s = input.toLowerCase();
+  const pairs = [
+    ["shri","श्री"],["chh","छ"],["ksh","क्ष"],["gya","ज्ञ"],["kh","ख"],["gh","घ"],["ch","च"],["jh","झ"],
+    ["th","थ"],["dh","ध"],["ph","फ"],["bh","भ"],["sh","श"],["ng","ंग"],["ny","न्य"],["aa","ा"],
+    ["ee","ी"],["oo","ू"],["ai","ै"],["au","ौ"],["k","क"],["g","ग"],["j","ज"],["t","त"],["d","द"],
+    ["n","न"],["p","प"],["b","ब"],["m","म"],["y","य"],["r","र"],["l","ल"],["v","व"],["w","व"],
+    ["s","स"],["h","ह"],["f","फ"],["z","ज़"],["q","क"],["x","क्स"],["a","ा"],["i","ि"],["u","ु"],
+    ["e","े"],["o","ो"],["c","क"],
+  ];
+  let out = "", i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (!/[a-z]/.test(ch)) { out += input[i]; i++; continue; }
+    let matched = false;
+    for (const [k, v] of pairs) {
+      if (s.startsWith(k, i)) {
+        // Standalone leading vowel handling
+        if (i === 0 || !/[a-z]/.test(s[i - 1])) {
+          const lead = { "ा":"आ","ि":"इ","ी":"ई","ु":"उ","ू":"ऊ","े":"ए","ै":"ऐ","ो":"ओ","ौ":"औ" }[v];
+          if (k === "a" && s[i + 1] && /[a-z]/.test(s[i + 1])) out += "अ";
+          else out += lead || v;
+        } else {
+          out += v;
+        }
+        i += k.length; matched = true; break;
+      }
+    }
+    if (!matched) { out += ch; i++; }
+  }
+  return out;
+}
+
+function saveBatchSession() {
+  try {
+    const done = batchItems.filter(it => it.status === "done").map(it => ({
+      name: it.file?.name || it.label || "audio",
+      label: it.label || it.file?.name || "audio",
+      langOverride: it.langOverride,
+      lang: it.lang,
+      rtf: it.rtf,
+      durationSec: it.durationSec,
+      words: it.words,
+      text: it.text,
+    }));
+    if (done.length) localStorage.setItem(BATCH_SESSION_KEY, JSON.stringify({ ts: Date.now(), items: done }));
+  } catch {}
+}
+function checkBatchSessionRestore() {
+  try {
+    const raw = localStorage.getItem(BATCH_SESSION_KEY);
+    if (!raw) return;
+    const data = JSON.parse(raw);
+    if (!data?.items?.length) return;
+    $("batchRestoreText").textContent = `💾 Saved batch session found (${data.items.length} transcripts).`;
+    $("batchRestoreBanner").hidden = false;
+  } catch {}
+}
+
+function renderBookmarksStrip() {
+  const strip = $("bookmarksStrip");
+  if (!strip) return;
+  if (!bookmarks.length) { strip.hidden = true; return; }
+  strip.hidden = false;
+  strip.innerHTML = `<span style="font-size:11px;font-weight:700;color:var(--c-amber);">★ Highlights:</span>` +
+    bookmarks.map((b, i) => `<span class="bm-chip" onclick="window._jumpBookmark(${b.time})" title="${esc(b.note || "")}">
+      ${fmtSrtTime(b.time, ".").slice(3, 8)}${b.note ? ` · ${esc(b.note.slice(0, 20))}` : ""}
+      <span class="bm-del" onclick="event.stopPropagation();window._delBookmark(${i})">✕</span>
+    </span>`).join("");
+}
+window._jumpBookmark = t => {
+  const pl = $("player");
+  if (pl && pl.duration) { pl.currentTime = Math.min(pl.duration, t); pl.play(); }
+  else toast(`Bookmark at ${fmtSrtTime(t, ".").slice(3, 8)}`);
+};
+window._delBookmark = i => { bookmarks.splice(i, 1); renderBookmarksStrip(); };
+
+function openCompareModal(saveAFirst = false) {
+  const curText = fullPlainText(romanizeMode);
+  if (saveAFirst || !compareSnapA) {
+    compareSnapA = {
+      label: `Snapshot A (${lastLangUsed || settings.langMode} · B${settings.beam})`,
+      words: curText ? curText.split(/\s+/).filter(Boolean).length : 0,
+      speed: lastSpeedRtf ? `${lastSpeedRtf.toFixed(1)}× RT` : "—",
+      text: curText,
+    };
+    toast("Snapshot A saved! Re-run with another setting to compare.");
+  }
+  const curWords = curText ? curText.split(/\s+/).filter(Boolean).length : 0;
+  $("compareHeadA").textContent = `${compareSnapA.label} · ${compareSnapA.words}w · ${compareSnapA.speed}`;
+  $("compareHeadB").textContent = `Current B (${lastLangUsed || settings.langMode} · B${settings.beam}) · ${curWords}w · ${lastSpeedRtf ? lastSpeedRtf.toFixed(1) + "× RT" : "—"}`;
+  $("compareBodyA").textContent = compareSnapA.text || "(Empty)";
+  $("compareBodyB").textContent = curText || "(Empty)";
+  const diff = curWords - compareSnapA.words;
+  $("compareMeta").textContent = `Word delta: ${diff >= 0 ? "+" : ""}${diff} words. Tip: Switch B1 ↔ B4 or hi ↔ hi-Deva, click Re-run, then open Diff again!`;
+  $("compareModal").classList.add("open");
+}
 
 function updateBatchReturnBanner() {
   const b = $("batchReturnBanner");
   if (!b) return;
   const it = openedBatchId ? batchItems.find(x => x.id === openedBatchId) : null;
   if (!it) { b.hidden = true; return; }
-  $("batchReturnName").textContent = `Viewing from Batch: ${it.file.name} (${it.lang || "?"})`;
+  const idx = batchItems.indexOf(it);
+  $("batchReturnName").textContent = `Batch (${idx + 1}/${batchItems.length}): ${it.label || it.file?.name || "file"} (${it.lang || "?"})`;
+  $("btnBatchPrev").disabled = idx <= 0;
+  $("btnBatchNext").disabled = idx >= batchItems.length - 1;
   b.hidden = false;
 }
 
@@ -347,6 +490,11 @@ function syncSettingsUI() {
   $("valBurnSize").textContent = String(settings.burnSize);
   $("setBurnMargin").value = String(settings.burnMargin);
   $("valBurnMargin").textContent = settings.burnMargin + "px";
+  $("setBurnColor").value = settings.burnColor || "#ffffff";
+  $("setBurnBox").value = settings.burnBox || "outline";
+  $("setBurnPos").value = settings.burnPos || "bottom";
+  $("setBurnFont").value = settings.burnFont || "Noto Sans Devanagari";
+  $("customFillersInput").value = settings.customFillers || "";
 
   $("ctxTitle").value = settings.ctxTitle;
   $("ctxDesc").value = settings.ctxDesc;
@@ -379,6 +527,7 @@ function syncSettingsUI() {
   $("coiHint").textContent = coi ? `Multi-thread ready (max ${maxThreads} cores)` : "Single-thread only (no COOP/COEP)";
   applyAppearance();
   renderContextProfiles();
+  renderDictionaryRules();
 }
 
 // -------------------- Fetch & Gunzip --------------------
@@ -604,6 +753,11 @@ function onWorkerMessage(ev) {
       $("metricEou").textContent = "Done";
       setProgress(false);
       setBusy(false);
+      if (loadDictionary().length) {
+        const rawTxt = wordsToText(paras.flat());
+        const fixedTxt = applyDictionaryRules(rawTxt);
+        if (fixedTxt !== rawTxt) { editedText = fixedTxt; renderTranscript(); }
+      }
       const wordCount = paras.flat().filter(w => w.text !== "\n" && w.text !== "\n\n").length;
       const sparseNote = (m.durationSec > 30 && wordCount < 15)
         ? ` (Note: only short speech found by VAD — try setting Language manually or check audio track.)`
@@ -1197,7 +1351,9 @@ async function transcribeSingleFile(file) {
 
 async function rerunLastAudio() {
   if (!ready || !lastAudioPcm) { toast("No audio loaded to re-run"); return; }
+  const keepBatchId = openedBatchId;
   clearTranscript(false);
+  openedBatchId = keepBatchId; updateBatchReturnBanner();
   try {
     await runPcmTranscription(lastAudioPcm, lastFileObj ? lastFileObj.name : "recording");
     toast("Re-running with " + (settings.langMode === "auto" ? "Auto" : LANG_LABEL[settings.langMode]) + ` · B${settings.beam}`);
@@ -1222,6 +1378,10 @@ async function burnSubtitlesToMp4() {
     fd.append("srt", srt);
     fd.append("fontSize", String(settings.burnSize));
     fd.append("marginV", String(settings.burnMargin));
+    fd.append("fontColor", settings.burnColor || "#ffffff");
+    fd.append("boxMode", settings.burnBox || "outline");
+    fd.append("position", settings.burnPos || "bottom");
+    fd.append("fontName", settings.burnFont || "Noto Sans Devanagari");
     const resp = await fetch("/api/burn-subs", { method: "POST", body: fd });
     if (!resp.ok) { let msg = "Burn failed"; try { msg = (await resp.json()).error || msg; } catch {} throw new Error(msg); }
     const blob = await resp.blob();
@@ -1264,30 +1424,45 @@ function renderBatchList() {
   const doneItems = batchItems.filter(it => it.status === "done");
   $("batchCountBadge").textContent = batchItems.length ? `(${batchItems.length})` : "";
   $("btnBatchStart").disabled = !ready || batchRunning || !batchItems.some(it => it.status === "queued");
+  $("btnBatchRerunAll").disabled = !ready || batchRunning || !batchItems.some(it => (it.status === "done" || it.status === "error") && it.file);
   $("btnBatchClear").disabled = batchRunning || !batchItems.length;
   $("btnBatchExportAll").disabled = !doneItems.length;
   $("btnBatchZip").disabled = !doneItems.length;
   $("btnBatchMerge").disabled = !doneItems.length;
 
+  const q = batchSearchQuery.trim().toLowerCase();
+  const visible = batchItems.filter(it => {
+    if (batchFilter !== "all" && it.status !== batchFilter) return false;
+    if (!q) return true;
+    const nm = (it.label || it.file?.name || "").toLowerCase();
+    const tx = (it.text || "").toLowerCase();
+    return nm.includes(q) || tx.includes(q);
+  });
+
   if (!batchItems.length) {
     list.innerHTML = `<div style="text-align:center;color:var(--text-3);padding:24px;font-size:13px;">No files in queue yet. Add multiple audio or video files above!</div>`;
     return;
   }
-  list.innerHTML = batchItems.map(it => {
+  if (!visible.length) {
+    list.innerHTML = `<div style="text-align:center;color:var(--text-3);padding:24px;font-size:13px;">No batch items match your search/filter.</div>`;
+    return;
+  }
+  list.innerHTML = visible.map(it => {
     const pct = it.status === "done" ? 100 : Math.round((it.progress || 0) * 100);
+    const displayName = it.label || it.file?.name || "Audio";
     const meta = it.status === "done"
       ? `${it.lang || "?"} · ${(it.rtf ? (1 / it.rtf).toFixed(1) : "—")}× RT · ${it.durationSec.toFixed(1)}s · ${it.words.length} words`
       : it.status === "running"
         ? `Transcribing… ${pct}%`
         : it.status === "error"
           ? esc(it.error || "Error")
-          : `${(it.file.size / 1e6).toFixed(2)} MB · waiting`;
+          : `${it.file ? (it.file.size / 1e6).toFixed(2) + " MB" : "saved"} · waiting`;
     const isDone = it.status === "done";
     const isOpen = isDone && expandedBatchIds.has(it.id);
     const previewTxt = isOpen ? (it.text || wordsToText(it.words || [])) : "";
     return `<div class="batch-item ${isOpen ? "expanded" : ""}">
       <div class="batch-item-info ${isDone ? "clickable" : ""}" ${isDone ? `onclick="window._toggleBatchPreview('${it.id}')" title="Click to ${isOpen ? "hide" : "view"} transcript"` : ""}>
-        <div class="batch-item-name">${isDone ? `<span class="batch-chev">${isOpen ? "▾" : "▸"}</span> ` : ""}${esc(it.file.name)}${isDone && !isOpen ? ` <span class="batch-tap-hint">· Click to view</span>` : ""}</div>
+        <div class="batch-item-name">${isDone ? `<span class="batch-chev">${isOpen ? "▾" : "▸"}</span> ` : ""}${esc(displayName)}${isDone && !isOpen ? ` <span class="batch-tap-hint">· Click to view</span>` : ""}</div>
         <div class="batch-item-meta">${meta}</div>
         <div class="batch-prog-track"><div class="batch-prog-fill" style="width:${pct}%"></div></div>
       </div>
@@ -1300,9 +1475,10 @@ function renderBatchList() {
       </select>
       <span class="batch-badge ${it.status}">${it.status}</span>
       <div class="dock-group">
-        ${isDone ? `<button class="btn btn-sm ${isOpen ? "active" : ""}" onclick="window._toggleBatchPreview('${it.id}')">${isOpen ? "Hide" : "View"}</button><button class="btn btn-sm" onclick="window._openBatchItem('${it.id}')">Open</button><button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${batchRunning ? "disabled" : ""} title="Re-transcribe this file with current language & Beam">↻ Re-run</button><button class="btn btn-sm" onclick="window._dlBatchTxt('${it.id}')">.TXT</button><button class="btn btn-sm" onclick="window._dlBatchSrt('${it.id}')">.SRT</button>` : ""}
-        ${it.status === "queued" ? `<button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${!ready || batchRunning ? "disabled" : ""} title="Run just this file">▶ Run</button>` : ""}
-        ${it.status === "error" ? `<button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${!ready || batchRunning ? "disabled" : ""}>↻ Retry</button>` : ""}
+        <button class="btn btn-sm" onclick="window._renameBatchItem('${it.id}')" title="Rename label for exports">✎</button>
+        ${isDone ? `<button class="btn btn-sm ${isOpen ? "active" : ""}" onclick="window._toggleBatchPreview('${it.id}')">${isOpen ? "Hide" : "View"}</button><button class="btn btn-sm" onclick="window._openBatchItem('${it.id}')">Open</button>${it.file ? `<button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${batchRunning ? "disabled" : ""} title="Re-transcribe this file with current language & Beam">↻ Re-run</button>` : ""}<button class="btn btn-sm" onclick="window._dlBatchTxt('${it.id}')">.TXT</button><button class="btn btn-sm" onclick="window._dlBatchSrt('${it.id}')">.SRT</button>` : ""}
+        ${it.status === "queued" && it.file ? `<button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${!ready || batchRunning ? "disabled" : ""} title="Run just this file">▶ Run</button>` : ""}
+        ${it.status === "error" && it.file ? `<button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${!ready || batchRunning ? "disabled" : ""}>↻ Retry</button>` : ""}
         ${!batchRunning ? `<button class="btn btn-sm btn-danger" onclick="window._removeBatchItem('${it.id}')">✕</button>` : ""}
       </div>
       ${isOpen ? `<div class="batch-preview">
@@ -1310,7 +1486,7 @@ function renderBatchList() {
         <div class="batch-preview-actions">
           <button class="btn btn-sm" onclick="window._copyBatchTxt('${it.id}')">⧉ Copy</button>
           <button class="btn btn-sm" onclick="window._openBatchItem('${it.id}')">Open in Studio</button>
-          <button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${batchRunning ? "disabled" : ""}>↻ Re-run</button>
+          ${it.file ? `<button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${batchRunning ? "disabled" : ""}>↻ Re-run</button>` : ""}
           <button class="btn btn-sm" onclick="window._toggleBatchPreview('${it.id}')">▴ Hide</button>
         </div>
       </div>` : ""}
@@ -1335,7 +1511,9 @@ async function processSingleBatchItem(it) {
       };
       worker.postMessage({ type: "file", jobId: it.id, file: PACKS[packKey].file, lang: langCode, beam: Number(settings.beam), x: pcm }, [pcm.buffer]);
     });
-    it.status = "done"; it.progress = 1; it.lang = done.lang; it.rtf = done.rtf; it.elapsedSec = done.elapsedSec; it.durationSec = done.durationSec; it.text = wordsToText(it.words);
+    it.status = "done"; it.progress = 1; it.lang = done.lang; it.rtf = done.rtf; it.elapsedSec = done.elapsedSec; it.durationSec = done.durationSec;
+    it.text = applyDictionaryRules(wordsToText(it.words));
+    saveBatchSession();
   } catch (err) {
     it.status = "error"; it.error = err.message;
   }
@@ -1373,19 +1551,45 @@ window._openBatchItem = id => {
   const it = batchItems.find(x => x.id === id); if (!it) return;
   clearTranscript(false);
   openedBatchId = it.id;
-  lastFileObj = it.file;
+  lastFileObj = it.file || null;
+  lastAudioPcm = null;
+  lastAudioPeaks = null;
+  fileMode = !!it.file;
   paras = [it.words.slice()];
-  const url = URL.createObjectURL(it.file);
-  paraSrc = [url];
-  const isVideo = it.file.type.startsWith("video") || /\.(mp4|mkv|webm|mov)$/i.test(it.file.name);
-  loadMediaIntoPlayer(url, isVideo, 0);
+  editedText = it.words?.length ? null : (it.text || "");
+  if (it.file) {
+    const url = URL.createObjectURL(it.file);
+    paraSrc = [url];
+    const isVideo = it.file.type.startsWith("video") || /\.(mp4|mkv|webm|mov)$/i.test(it.file.name);
+    loadMediaIntoPlayer(url, isVideo, 0);
+  } else {
+    paraSrc = [null];
+  }
   lastLangUsed = it.lang; lastSpeedRtf = it.rtf ? 1 / it.rtf : null; lastDurationSec = it.durationSec;
   $("metricSpeed").textContent = lastSpeedRtf ? `${lastSpeedRtf.toFixed(1)}× RT` : "—";
+  $("btnRerun").disabled = true;
   updateBatchReturnBanner();
   renderTranscript(); switchView("studio");
+  if (it.file) {
+    // Lazily decode PCM in background so waveform & Studio ↻ Re-run work for opened batch item!
+    decodeAudioTo16k(it.file).then(pcm => {
+      if (openedBatchId !== it.id || lastFileObj !== it.file) return;
+      lastAudioPcm = pcm;
+      lastAudioPeaks = computeWaveformPeaks(pcm, 110);
+      lastDurationSec = pcm.length / 16000;
+      $("btnRerun").disabled = !ready || busyFlag;
+      drawVisualizer();
+    }).catch(() => {});
+  }
 };
-window._dlBatchTxt = id => { const it = batchItems.find(x => x.id === id); if (it) downloadBlob(new Blob([it.text], { type: "text/plain;charset=utf-8" }), baseName(it.file.name) + ".txt"); };
-window._dlBatchSrt = id => { const it = batchItems.find(x => x.id === id); if (it) downloadBlob(new Blob([wordsToSrt(it.words)], { type: "text/plain;charset=utf-8" }), baseName(it.file.name) + ".srt"); };
+window._renameBatchItem = id => {
+  const it = batchItems.find(x => x.id === id); if (!it) return;
+  const cur = it.label || it.file?.name || "";
+  const next = prompt("Rename label (used for .TXT / .SRT / .ZIP export):", cur);
+  if (next && next.trim()) { it.label = next.trim(); saveBatchSession(); renderBatchList(); updateBatchReturnBanner(); toast("Renamed!"); }
+};
+window._dlBatchTxt = id => { const it = batchItems.find(x => x.id === id); if (it) downloadBlob(new Blob([it.text], { type: "text/plain;charset=utf-8" }), baseName(it.label || it.file?.name || "audio") + ".txt"); };
+window._dlBatchSrt = id => { const it = batchItems.find(x => x.id === id); if (it) downloadBlob(new Blob([wordsToSrt(it.words)], { type: "text/plain;charset=utf-8" }), baseName(it.label || it.file?.name || "audio") + ".srt"); };
 window._toggleBatchPreview = id => {
   if (expandedBatchIds.has(id)) expandedBatchIds.delete(id);
   else expandedBatchIds.add(id);
@@ -1404,7 +1608,7 @@ async function exportBatchZip() {
   if (!doneItems.length) return;
   const files = [];
   for (const it of doneItems) {
-    const stem = baseName(it.file.name);
+    const stem = baseName(it.label || it.file?.name || "audio");
     files.push({ name: stem + ".txt", content: it.text });
     files.push({ name: stem + ".srt", content: wordsToSrt(it.words) });
   }
@@ -1507,6 +1711,12 @@ function buildMarkdown() {
     for (const s of segs) lines.push(`- \`${fmtSrtTime(s.start, ".").slice(3, 8)}\` ${displayWord(wordsToText(s.words))}`);
   } else {
     lines.push(fullPlainText(romanizeMode));
+  }
+  if (bookmarks.length) {
+    lines.push("", "---", "", "## Highlights & Bookmarks", "");
+    for (const b of bookmarks) {
+      lines.push(`- ★ \`${fmtSrtTime(b.time, ".").slice(3, 8)}\` ${b.note || ""}`);
+    }
   }
   return lines.join("\n");
 }
@@ -1747,6 +1957,8 @@ function removeLoadedMedia() {
   lastWavBlob = null;
   lastDurationSec = 0;
   fileMode = false;
+  openedBatchId = null;
+  updateBatchReturnBanner();
 
   $("playerWrap").classList.remove("show");
   $("gpToggleVideo").hidden = true;
@@ -1880,8 +2092,9 @@ function baseName(n) { return String(n || "tinyasr").replace(/\.[^.]+$/, ""); }
 function downloadBlob(blob, filename) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500); }
 function timestampName(ext) { return `tinyasr-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}.${ext}`; }
 function switchView(v) { document.querySelectorAll("[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v)); $("viewStudio").classList.toggle("active", v === "studio"); $("viewBatch").classList.toggle("active", v === "batch"); }
+function syncViewBtns() { document.querySelectorAll("[data-tview]").forEach(b => b.classList.toggle("active", b.dataset.tview === transcriptView)); }
 function openDrawer(d, b) { closeDrawers(); $(d).classList.add("open"); $(b).classList.add("open"); }
-function closeDrawers() { ["settingsDrawer", "historyDrawer"].forEach(id => $(id).classList.remove("open")); ["settingsBackdrop", "historyBackdrop"].forEach(id => $(id).classList.remove("open")); $("shortcutsModal").classList.remove("open"); $("statsModal").classList.remove("open"); $("teleprompterOverlay").hidden = true; }
+function closeDrawers() { ["settingsDrawer", "historyDrawer"].forEach(id => $(id).classList.remove("open")); ["settingsBackdrop", "historyBackdrop"].forEach(id => $(id).classList.remove("open")); $("shortcutsModal").classList.remove("open"); $("statsModal").classList.remove("open"); $("compareModal").classList.remove("open"); $("teleprompterOverlay").hidden = true; }
 
 // -------------------- Event Binding --------------------
 function bindEvents() {
@@ -1988,6 +2201,114 @@ function bindEvents() {
   });
   $("btnCleanMenu").addEventListener("click", () => { $("cleanupBar").hidden = !$("cleanupBar").hidden; $("replaceBar").hidden = true; });
   $("btnCloseCleanup").addEventListener("click", () => $("cleanupBar").hidden = true);
+  $("btnAutoCap").addEventListener("click", () => {
+    const cur = fullPlainText(); pushUndoSnapshot(cur);
+    editedText = autoCapitalizeText(cur); transcriptView = "edit"; syncViewBtns(); renderTranscript(); toast("Auto-capitalized!");
+  });
+  $("btnRomanToDeva").addEventListener("click", () => {
+    const cur = fullPlainText(); pushUndoSnapshot(cur);
+    editedText = romanToDevanagariBasic(cur); transcriptView = "edit"; syncViewBtns(); renderTranscript(); toast("Converted Roman → Devanagari!");
+  });
+  $("btnRmCustomFillers").addEventListener("click", () => {
+    const raw = $("customFillersInput").value.trim();
+    settings.customFillers = raw; saveSettings();
+    const list = raw.split(",").map(s => s.trim()).filter(Boolean);
+    if (!list.length) { toast("Enter comma-separated words first"); return; }
+    let txt = fullPlainText(); pushUndoSnapshot(txt);
+    for (const w of list) {
+      const re = new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
+      txt = txt.replace(re, "");
+    }
+    editedText = txt.replace(/[ \t]{2,}/g, " ").trim();
+    transcriptView = "edit"; syncViewBtns(); renderTranscript(); toast(`Removed ${list.length} custom word(s)!`);
+  });
+  $("btnBookmarkNow").addEventListener("click", () => {
+    const pl = $("player");
+    const t = pl && pl.duration ? pl.currentTime : 0;
+    const note = prompt(`Bookmark note at ${fmtSrtTime(t, ".").slice(3, 8)}:`, "");
+    if (note === null) return;
+    bookmarks.push({ time: t, note: note.trim() });
+    bookmarks.sort((a, b) => a.time - b.time);
+    renderBookmarksStrip();
+    toast("★ Bookmark saved (included in .MD export)!");
+  });
+  $("btnTrimToggle").addEventListener("click", () => { $("trimBar").hidden = !$("trimBar").hidden; });
+  $("btnCloseTrim").addEventListener("click", () => { $("trimBar").hidden = true; });
+  $("btnTrimRun").addEventListener("click", async () => {
+    if (!lastFileObj || !serverInfo?.ffmpeg) { toast("Upload an audio/video file first (FFmpeg required)"); return; }
+    const parseSec = s => {
+      const p = s.trim().split(":").map(Number);
+      if (p.some(isNaN)) return NaN;
+      return p.length === 2 ? p[0] * 60 + p[1] : p.length === 3 ? p[0] * 3600 + p[1] * 60 + p[2] : p[0];
+    };
+    const sSec = parseSec($("trimStartInput").value || "0");
+    const eStr = $("trimEndInput").value.trim();
+    const eSec = eStr ? parseSec(eStr) : "";
+    if (isNaN(sSec) || (eStr && isNaN(eSec))) { toast("Use mm:ss format (e.g. 01:30)"); return; }
+    setBusy(true); setProgress(true, "Trimming clip via local FFmpeg…", 0.35);
+    try {
+      const fd = new FormData();
+      fd.append("audio", lastFileObj, lastFileObj.name);
+      fd.append("startSec", String(sSec));
+      if (eStr) fd.append("endSec", String(eSec));
+      const resp = await fetch("/api/trim", { method: "POST", body: fd });
+      if (!resp.ok) { let msg = "Trim failed"; try { msg = (await resp.json()).error || msg; } catch {} throw new Error(msg); }
+      const blob = await resp.blob();
+      const trimmedFile = new File([blob], baseName(lastFileObj.name) + "-trim.wav", { type: "audio/wav" });
+      setProgress(false); setBusy(false);
+      await transcribeSingleFile(trimmedFile);
+    } catch (err) { setProgress(false); setBusy(false); toast("Trim error: " + err.message, 4000); }
+  });
+  $("btnCompare").addEventListener("click", () => openCompareModal(false));
+  $("btnSaveSnapA").addEventListener("click", () => openCompareModal(true));
+  $("btnCloseCompare").addEventListener("click", () => $("compareModal").classList.remove("open"));
+  $("btnBatchPrev").addEventListener("click", () => {
+    const idx = batchItems.findIndex(x => x.id === openedBatchId);
+    if (idx > 0) window._openBatchItem(batchItems[idx - 1].id);
+  });
+  $("btnBatchNext").addEventListener("click", () => {
+    const idx = batchItems.findIndex(x => x.id === openedBatchId);
+    if (idx >= 0 && idx < batchItems.length - 1) window._openBatchItem(batchItems[idx + 1].id);
+  });
+  $("btnBatchRerunAll").addEventListener("click", () => {
+    if (batchRunning || !ready) return;
+    let count = 0;
+    for (const it of batchItems) { if (it.file && (it.status === "done" || it.status === "error")) { it.status = "queued"; it.progress = 0; it.error = null; count++; } }
+    if (!count) { toast("No re-runnable files with source audio"); return; }
+    renderBatchList(); runBatchQueue(null);
+  });
+  $("batchSearchInput").addEventListener("input", e => { batchSearchQuery = e.target.value; renderBatchList(); });
+  document.querySelectorAll("#batchFilterGroup .seg-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.querySelectorAll("#batchFilterGroup .seg-btn").forEach(b => b.classList.remove("active"));
+      btn.classList.add("active"); batchFilter = btn.dataset.bfilter; renderBatchList();
+    });
+  });
+  $("btnRestoreBatch").addEventListener("click", () => {
+    try {
+      const data = JSON.parse(localStorage.getItem(BATCH_SESSION_KEY) || "{}");
+      for (const s of (data.items || [])) {
+        batchItems.push({ id: "b" + (++batchJobSeq), file: null, label: s.label || s.name, langOverride: s.langOverride || "global", status: "done", progress: 1, lang: s.lang, rtf: s.rtf, durationSec: s.durationSec || 0, words: s.words || [], text: s.text || "", error: null });
+      }
+      $("batchRestoreBanner").hidden = true; renderBatchList(); switchView("batch"); toast("Batch session restored!");
+    } catch { toast("Could not restore batch session"); }
+  });
+  $("btnDismissBatchRestore").addEventListener("click", () => { localStorage.removeItem(BATCH_SESSION_KEY); $("batchRestoreBanner").hidden = true; });
+  $("setBurnColor").addEventListener("input", e => { settings.burnColor = e.target.value; saveSettings(); });
+  $("setBurnBox").addEventListener("change", e => { settings.burnBox = e.target.value; saveSettings(); });
+  $("setBurnPos").addEventListener("change", e => { settings.burnPos = e.target.value; saveSettings(); });
+  $("setBurnFont").addEventListener("change", e => { settings.burnFont = e.target.value; saveSettings(); });
+  $("btnDictAdd").addEventListener("click", () => {
+    const f = $("dictFromInput").value.trim(), t = $("dictToInput").value;
+    if (!f) { toast("Enter a word/phrase to replace"); return; }
+    const l = loadDictionary(); l.push({ from: f, to: t }); saveDictionary(l);
+    $("dictFromInput").value = ""; $("dictToInput").value = ""; renderDictionaryRules(); toast("Dictionary rule added!");
+  });
+  $("btnDictApply").addEventListener("click", () => {
+    const cur = fullPlainText(); const fixed = applyDictionaryRules(cur);
+    if (fixed !== cur) { pushUndoSnapshot(cur); editedText = fixed; transcriptView = "edit"; syncViewBtns(); renderTranscript(); toast("Dictionary applied!"); }
+    else toast("No matches found");
+  });
   $("btnRmFillers").addEventListener("click", removeFillers);
   $("btnFixPunct").addEventListener("click", fixPunctuationSpacing);
   $("btnSwapDanda").addEventListener("click", swapDandaPeriod);
@@ -2058,7 +2379,7 @@ function bindEvents() {
   $("btnDismissBatchReturn")?.addEventListener("click", () => { openedBatchId = null; updateBatchReturnBanner(); });
   $("btnBatchMerge").addEventListener("click", mergeBatchAll);
   $("btnBatchZip").addEventListener("click", exportBatchZip);
-  $("btnBatchClear").addEventListener("click", () => { batchItems = []; expandedBatchIds.clear(); openedBatchId = null; updateBatchReturnBanner(); renderBatchList(); });
+  $("btnBatchClear").addEventListener("click", () => { batchItems = []; expandedBatchIds.clear(); openedBatchId = null; localStorage.removeItem(BATCH_SESSION_KEY); updateBatchReturnBanner(); renderBatchList(); });
   $("btnBatchExportAll").addEventListener("click", () => {
     const out = batchItems.filter(it => it.status === "done").map(it => ({ file: it.file.name, lang: it.lang, durationSec: it.durationSec, speedRTF: it.rtf ? 1 / it.rtf : null, text: it.text, words: it.words }));
     downloadBlob(new Blob([JSON.stringify(out, null, 2)], { type: "application/json;charset=utf-8" }), timestampName("batch.json"));
@@ -2182,6 +2503,7 @@ function bindEvents() {
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "c") { e.preventDefault(); if (!$("btnCopy").disabled) $("btnCopy").click(); return; }
     if (!inInput) {
       if (e.key === " " && ready) { e.preventDefault(); toggleRecord(); }
+      else if (e.key === "?") { $("shortcutsModal").classList.add("open"); }
       else if (e.key.toLowerCase() === "f") { $("teleprompterOverlay").hidden = !$("teleprompterOverlay").hidden; updateTeleprompter(); }
       else if (e.key.toLowerCase() === "j" && pl.duration) { pl.currentTime = Math.max(0, pl.currentTime - 5); }
       else if (e.key.toLowerCase() === "k" && pl.duration) { if (pl.paused) pl.play(); else pl.pause(); }
@@ -2279,11 +2601,11 @@ function startLiveWatcher() {
         _liveVer.css = v.css;
         toast("Style updated live ✨");
       }
-      // JS/HTML update: auto-reload cleanly when idle (never interrupts recording or batch!)
+      // JS/HTML update: auto-reload cleanly when idle (never interrupts recording, transcription or batch!)
       if (v.js !== _liveVer.js || v.html !== _liveVer.html) {
         const busy = (typeof recording !== "undefined" && recording)
           || (typeof batchRunning !== "undefined" && batchRunning)
-          || (typeof transcribing !== "undefined" && transcribing);
+          || (typeof busyFlag !== "undefined" && busyFlag);
         if (!busy) {
           toast("New update detected — updating…");
           _liveVer = v;
@@ -2305,6 +2627,7 @@ async function init() {
   renderBatchList();
   refreshMicDevices();
   checkDraftOnBoot();
+  checkBatchSessionRestore();
   startLiveWatcher();
   try {
     const r = await fetch("/api/info", { cache: "no-store" });
