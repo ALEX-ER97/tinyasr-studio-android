@@ -18,11 +18,15 @@ import mimetypes
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 import webbrowser
 import zipfile
+from datetime import datetime
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -52,6 +56,18 @@ def _find_ffmpeg() -> str | None:
 
 
 FFMPEG_PATH = _find_ffmpeg()
+SYNC_INBOX: list[dict] = []  # In-memory local Wi-Fi transcript sync inbox
+
+
+def _get_lan_ip() -> str:
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
 
 
 class TinyASRHandler(SimpleHTTPRequestHandler):
@@ -71,8 +87,8 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
         def mt(name: str) -> str:
             p = WEB_DIR / name
             return str(p.stat().st_mtime_ns) if p.is_file() else "0"
-        css_v, js_v, html_v = mt("styles.css"), mt("app.js"), mt("index.html")
-        return {"css": css_v, "js": js_v, "html": html_v, "all": f"{html_v}-{css_v}-{js_v}"}
+        css_v, js_v, smart_v, html_v = mt("styles.css"), mt("app.js"), mt("smart.js"), mt("index.html")
+        return {"css": css_v, "js": js_v, "smart": smart_v, "html": html_v, "all": f"{html_v}-{css_v}-{js_v}-{smart_v}"}
 
     def log_message(self, format: str, *args) -> None:
         sys.stdout.write(f"[TinyASR] {self.address_string()} - {format % args}\n")
@@ -108,6 +124,35 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/api/version":
             self._send_json({"ok": True, **self._web_versions()})
+            return
+
+        if parsed.path == "/api/lan-info":
+            ip = _get_lan_ip()
+            port = self.server.server_address[1]
+            bind_host = self.server.server_address[0]
+            self._send_json({
+                "ok": True,
+                "ip": ip,
+                "port": port,
+                "lanUrl": f"http://{ip}:{port}/",
+                "lanEnabled": bind_host == "0.0.0.0",
+                "syncCount": len(SYNC_INBOX),
+            })
+            return
+
+        if parsed.path == "/api/sync-inbox":
+            self._send_json({"ok": True, "items": list(reversed(SYNC_INBOX[-30:]))})
+            return
+
+        if parsed.path == "/api/ollama":
+            try:
+                req = urllib.request.Request("http://127.0.0.1:11434/api/tags", method="GET")
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+                self._send_json({"ok": True, "running": True, "models": models})
+            except Exception:
+                self._send_json({"ok": True, "running": False, "models": []})
             return
 
         if parsed.path == "/api/info":
@@ -161,6 +206,7 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             vers = self._web_versions()
             html = target.read_text(encoding="utf-8")
             html = re.sub(r'href="styles\.css(\?[^"]*)?"', f'href="styles.css?v={vers["css"]}"', html)
+            html = re.sub(r'src="smart\.js(\?[^"]*)?"', f'src="smart.js?v={vers["smart"]}"', html)
             html = re.sub(r'src="app\.js(\?[^"]*)?"', f'src="app.js?v={vers["js"]}"', html)
             body = html.encode("utf-8")
             self.send_response(HTTPStatus.OK)
@@ -443,6 +489,101 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
 
+    def _handle_silence_cut(self) -> None:
+        if not FFMPEG_PATH:
+            self._send_json({"ok": False, "error": "ffmpeg not found"}, status=503)
+            return
+        tmpdir = tempfile.mkdtemp(prefix="tinyasr_sil_")
+        try:
+            fields, files = self._parse_multipart()
+            if "audio" not in files:
+                self._send_json({"ok": False, "error": "Missing audio/video upload"}, status=400)
+                return
+            stop_dur = max(0.2, min(5.0, float(fields.get("minSilence", "0.6") or "0.6")))
+            thresh_db = max(-60, min(-15, int(fields.get("thresholdDb", "-38") or "-38")))
+            orig_name, raw_bytes = files["audio"]
+            ext = Path(orig_name).suffix.lower()
+            if not ext or len(ext) > 10 or not ext[1:].isalnum():
+                ext = ".bin"
+            in_path = Path(tmpdir) / ("input" + ext)
+            out_path = Path(tmpdir) / "nosilence.wav"
+            in_path.write_bytes(raw_bytes)
+            af = f"silenceremove=start_periods=1:start_threshold={thresh_db}dB:stop_periods=-1:stop_duration={stop_dur}:stop_threshold={thresh_db}dB"
+            cmd = [FFMPEG_PATH, "-y", "-i", str(in_path), "-vn", "-af", af, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(out_path)]
+            proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+            if proc.returncode != 0:
+                err_msg = proc.stderr.decode("utf-8", "replace")[-400:]
+                self._send_json({"ok": False, "error": f"silence-cut failed: {err_msg}"}, status=422)
+                return
+            safe_stem = re.sub(r'[<>:"/\\|?*]+', "_", Path(orig_name).stem) or "audio"
+            self._stream_file_response(out_path, "audio/wav", f"{safe_stem}-nosilence.wav")
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def _handle_ollama_proofread(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            text = str(data.get("text", "")).strip()
+            model = str(data.get("model", "")).strip()
+            if not text:
+                self._send_json({"ok": False, "error": "Empty text"}, status=400)
+                return
+            if not model:
+                self._send_json({"ok": False, "error": "Select an Ollama model first"}, status=400)
+                return
+            prompt = (
+                "Fix spelling, homophones (e.g. death node -> Death Note, लिख -> link, बेच -> भेज, enemy -> anime), "
+                "punctuation, and minor grammar mistakes in this Hindi+English speech transcript. "
+                "Keep the exact meaning, language mix, and Devanagari script. Return ONLY the corrected transcript.\n\n"
+                + text
+            )
+            payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode("utf-8")
+            req = urllib.request.Request(
+                "http://127.0.0.1:11434/api/generate",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                out = json.loads(resp.read().decode("utf-8"))
+            self._send_json({"ok": True, "text": str(out.get("response", "")).strip()})
+        except urllib.error.URLError:
+            self._send_json({"ok": False, "error": "Ollama is not running on 127.0.0.1:11434 (optional local AI)"}, status=503)
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=500)
+
+    def _handle_sync_inbox_post(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            data = json.loads(self.rfile.read(min(length, 2 * 1024 * 1024)).decode("utf-8"))
+            txt = str(data.get("text", "")).strip()
+            if not txt:
+                self._send_json({"ok": False, "error": "Empty text"}, status=400)
+                return
+            item = {
+                "id": f"s{int(datetime.now().timestamp() * 1000)}",
+                "title": str(data.get("title", "From Phone")).strip()[:80] or "From Phone",
+                "lang": str(data.get("lang", "")).strip()[:16],
+                "text": txt,
+                "time": datetime.now().strftime("%H:%M:%S"),
+            }
+            SYNC_INBOX.append(item)
+            if len(SYNC_INBOX) > 50:
+                del SYNC_INBOX[:-50]
+            self._send_json({"ok": True, "item": item, "count": len(SYNC_INBOX)})
+        except Exception as exc:
+            self._send_json({"ok": False, "error": str(exc)}, status=400)
+
+    def do_DELETE(self) -> None:
+        if urlparse(self.path).path == "/api/sync-inbox":
+            SYNC_INBOX.clear()
+            self._send_json({"ok": True, "count": 0})
+            return
+        self._send_json({"ok": False, "error": "Not found"}, status=404)
+
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         if parsed.path == "/api/zip":
@@ -453,6 +594,15 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             return
         if parsed.path == "/api/trim":
             self._handle_trim()
+            return
+        if parsed.path == "/api/silence-cut":
+            self._handle_silence_cut()
+            return
+        if parsed.path == "/api/ollama":
+            self._handle_ollama_proofread()
+            return
+        if parsed.path == "/api/sync-inbox":
+            self._handle_sync_inbox_post()
             return
         if parsed.path != "/api/convert":
             self._send_json({"ok": False, "error": "Not found"}, status=404)
@@ -516,15 +666,16 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
 def main() -> None:
     port = DEFAULT_PORT
     open_browser = "--no-browser" not in sys.argv
+    bind_host = "0.0.0.0" if "--lan" in sys.argv else "127.0.0.1"
     for arg in sys.argv[1:]:
         if arg.startswith("--port="):
             port = int(arg.split("=", 1)[1])
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), TinyASRHandler)
+    server = ThreadingHTTPServer((bind_host, port), TinyASRHandler)
     url = f"http://127.0.0.1:{port}/"
     print("=" * 60)
     print("  TinyASR Studio (Hindi & English) - On-Device Server")
-    print(f"  URL    : {url}")
+    print(f"  URL    : {url}" + (f" (LAN: http://{_get_lan_ip()}:{port}/)" if bind_host == "0.0.0.0" else ""))
     print(f"  Models : {MODELS_DIR}")
     print(f"  FFmpeg : {FFMPEG_PATH or 'Not found (browser decoding only)'}")
     print("  COOP/COEP headers enabled (Multi-threaded SIMD ready)")

@@ -91,6 +91,38 @@ fun StudioScreen(
     onUpdateAutoStopMinutes: (Int) -> Unit,
     customFillers: String,
     onUpdateCustomFillers: (String) -> Unit,
+    // 🧠 SMART Features
+    smAutoDetect: Boolean,
+    onToggleSmAutoDetect: (Boolean) -> Unit,
+    smVoiceCmd: Boolean,
+    onToggleSmVoiceCmd: (Boolean) -> Unit,
+    smAutoSummary: Boolean,
+    onToggleSmAutoSummary: (Boolean) -> Unit,
+    smAutoName: Boolean,
+    onToggleSmAutoName: (Boolean) -> Unit,
+    smNumFormat: Boolean,
+    onToggleSmNumFormat: (Boolean) -> Unit,
+    smBilingualSrt: Boolean,
+    onToggleSmBilingualSrt: (Boolean) -> Unit,
+    smAppLock: Boolean,
+    onToggleSmAppLock: (Boolean) -> Unit,
+    smWifiSync: Boolean,
+    onToggleSmWifiSync: (Boolean) -> Unit,
+    smPcUrl: String,
+    onUpdateSmPcUrl: (String) -> Unit,
+    smBannedWords: String,
+    onUpdateSmBannedWords: (String) -> Unit,
+    isSpeaking: Boolean,
+    onToggleSpeak: () -> Unit,
+    onShareQuoteCard: () -> Unit,
+    onBackupSettings: () -> Unit,
+    onRestoreSettings: () -> Unit,
+    onAddBatchFolder: () -> Unit,
+    smartBenchNote: String,
+    onRunSmartBenchmark: () -> Unit,
+    onSendToPcWifi: () -> Unit,
+    isAppUnlocked: Boolean,
+    onRequestUnlock: () -> Unit,
     bookmarks: List<BookmarkItem>,
     onAddBookmark: (Double, String) -> Unit,
     onDeleteBookmark: (Int) -> Unit,
@@ -239,6 +271,12 @@ fun StudioScreen(
     var bookmarkNote by remember { mutableStateOf("") }
     var bookmarkSec by remember { mutableStateOf(0.0) }
     var showCompareDialog by remember { mutableStateOf(false) }
+    var showSummaryDialog by remember { mutableStateOf(false) }
+    var showChaptersDialog by remember { mutableStateOf(false) }
+    var showGlobalSearchDialog by remember { mutableStateOf(false) }
+    var globalSearchQuery by remember { mutableStateOf("") }
+    var localPcUrl by remember(smPcUrl) { mutableStateOf(smPcUrl) }
+    var localBannedWords by remember(smBannedWords) { mutableStateOf(smBannedWords) }
     var compareSnapA by remember { mutableStateOf<Pair<String, String>?>(null) }
     var localCustomFillers by remember(customFillers) { mutableStateOf(customFillers) }
 
@@ -436,6 +474,7 @@ fun StudioScreen(
                 // ---------------- BATCH QUEUE VIEW ----------------
                 Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     GlassPill("+ Add Files", pal.accentCyan, pal, onClick = onAddBatchFiles)
+                    GlassPill("📁 Folder", pal.accentEmerald, pal, onClick = onAddBatchFolder)
                     GlassPill(if (batchRunning) "Running…" else "▶ Start", Color.White, pal, active = !batchRunning && batchItems.any { it.status == "queued" }) {
                         if (!batchRunning) onStartBatch()
                     }
@@ -751,6 +790,11 @@ fun StudioScreen(
                     GlassPill("अ↔A", if (romanize) Color.White else pal.accentViolet, pal, active = romanize, onClick = onToggleRomanize)
                     GlassPill("✨ Clean", pal.accentAmber, pal, active = showCleanup) { showCleanup = !showCleanup; showSearch = false }
                     GlassPill("★ Mark", pal.accentAmber, pal) { bookmarkSec = playerPosSec; bookmarkNote = ""; showBookmarkDialog = true }
+                    GlassPill("🧠 Sum", pal.accentEmerald, pal) { showSummaryDialog = true }
+                    GlassPill("📑 Ch.", pal.accentCyan, pal) { showChaptersDialog = true }
+                    GlassPill(if (isSpeaking) "■ Stop" else "🔊 Read", pal.accentAmber, pal, active = isSpeaking, onClick = onToggleSpeak)
+                    GlassPill("🖼 Card", pal.accentViolet, pal, onClick = onShareQuoteCard)
+                    GlassPill("🌐 All", pal.accentAmber, pal) { showGlobalSearchDialog = true }
                     GlassPill("⇆ Diff", pal.accentCyan, pal) { showCompareDialog = true }
                     GlassPill("🔎 Find", pal.accentEmerald, pal, active = showSearch) { showSearch = !showSearch; showCleanup = false }
                     if (viewMode == "edit") {
@@ -767,6 +811,11 @@ fun StudioScreen(
                             GlassPill("No Fillers", pal.accentAmber, pal) { onUpdateText(ExportHelper.removeFillers(transcriptText)) }
                             GlassPill("Fix Spaces", pal.accentCyan, pal) { onUpdateText(ExportHelper.fixPunctuationSpacing(transcriptText)) }
                             GlassPill("Auto-Cap", pal.accentEmerald, pal) { onUpdateText(ExportHelper.autoCapitalize(transcriptText)) }
+                            GlassPill("123 Format", pal.accentAmber, pal) { onUpdateText(SmartFeatures.formatNumbersUrls(transcriptText)) }
+                            GlassPill("Voice Cmd", pal.accentCyan, pal) { onUpdateText(SmartFeatures.applyVoiceCommands(transcriptText)) }
+                            GlassPill("Dialogue", pal.accentEmerald, pal) { onUpdateText(SmartFeatures.formatSpeakerTurns(words)) }
+                            GlassPill("🔒 PII", pal.accentRose, pal) { onUpdateText(SmartFeatures.redactPII(transcriptText)) }
+                            GlassPill("🛡 Mask", pal.accentAmber, pal) { onUpdateText(SmartFeatures.maskProfanity(transcriptText, localBannedWords)) }
                             GlassPill("A→अ", pal.accentViolet, pal) { onUpdateText(ExportHelper.romanToDevanagariBasic(transcriptText)) }
                             GlassPill("। ↔ .", pal.accentViolet, pal) { onUpdateText(ExportHelper.swapDandaPeriod(transcriptText)) }
                         }
@@ -809,6 +858,17 @@ fun StudioScreen(
                                 }
                                 GlassPill("Close", pal.accentRose, pal) { showSearch = false }
                             }
+                        }
+                    }
+                }
+
+                // #17 Script Ratio & Language Heatmap Bar
+                val heatBins = remember(shownText) { SmartFeatures.computeScriptHeatmap(shownText, 20) }
+                if (heatBins.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
+                        heatBins.forEach { t ->
+                            val c = when (t) { "hi" -> pal.accentEmerald; "en" -> pal.accentCyan; "mix" -> pal.accentAmber; else -> pal.glassBorder }
+                            Box(Modifier.weight(1f).fillMaxHeight().background(c))
                         }
                     }
                 }
@@ -900,10 +960,11 @@ fun StudioScreen(
                     val nextCopy = when (copyFormat) { "plain" -> "timed"; "timed" -> "md"; else -> "plain" }
                     GlassPill(copyFormat.uppercase(), pal.accentViolet, pal) { onSelectCopyFormat(nextCopy) }
                     GlassPill("★ Save", pal.accentAmber, pal, onClick = onSaveHistory)
-                    listOf("txt" to ".TXT", "srt" to ".SRT", "vtt" to ".VTT", "lrc" to ".LRC", "md" to ".MD", "pdf" to ".PDF", "json" to ".JSON").forEach { (ext, lbl) ->
+                    listOf("txt" to ".TXT", "srt" to ".SRT", "dual_srt" to "Dual .SRT", "vtt" to ".VTT", "lrc" to ".LRC", "md" to ".MD", "pdf" to ".PDF", "json" to ".JSON").forEach { (ext, lbl) ->
                         val tint = when (ext) {
-                            "txt" -> pal.accentCyan; "srt" -> pal.accentAmber; "vtt" -> pal.accentEmerald
-                            "lrc" -> pal.accentRose; "md" -> pal.accentViolet; "pdf" -> pal.accentAmber; else -> pal.accentCyan
+                            "txt" -> pal.accentCyan; "srt" -> pal.accentAmber; "dual_srt" -> pal.accentEmerald
+                            "vtt" -> pal.accentEmerald; "lrc" -> pal.accentRose; "md" -> pal.accentViolet
+                            "pdf" -> pal.accentAmber; else -> pal.accentCyan
                         }
                         GlassPill(lbl, tint, pal) { onExportExt(ext, true) }
                     }
@@ -969,7 +1030,7 @@ fun StudioScreen(
                                     viewingRelease = releases.firstOrNull { it.tag.removePrefix("v") == BuildConfig.VERSION_NAME }
                                         ?: AppRelease(
                                             tag = "v${BuildConfig.VERSION_NAME}", name = "TinyASR Studio v${BuildConfig.VERSION_NAME}", publishedAt = "Installed",
-                                            notes = "• Collapsible Liquid Glass Sidebar (Left ↔ Right Swipe Gesture + ☰ Menu)\n• Shareable App Download Link (Latest & Any Older Version APK + Copy Link)\n• Custom Adaptive App Logo (Liquid Glass Mic + Silk Waves)\n• Ultra-Lite Performance Defaults (B1 Fast, 3T, Low-CPU Live, Static Waves = ~0% idle GPU)\n• LazyColumn Segments + Isolated Waveform/Word Highlight (O(log N) binary search)\n• WhatsApp / Telegram Voice Note Direct Share-To\n• Background / Screen-Off Recording (Foreground Service + Stop notification)\n• Live Recording Pause / Resume + Keep Screen On + Auto-Scroll toggles\n• Tap-to-Play Word Highlighting inside Paragraph View\n• Labeled Replace & ✕ Remove buttons in Player bar\n• Custom Find-Replace Dictionary Auto-Fix Rules (auto-applied + Undo)\n• Batch Queue Offline .ZIP Export + Per-File Lang + Retry + Merge All\n• Auto-Delete Old Cache + Optional 24h Auto-Check Updates badge\n• R8 Code & Resource Shrinking + Streaming Low-RAM Audio Decoder",
+                                            notes = "• Universal CPU Threads (auto-detects all device cores, up to 32T)\n• Dedicated 🧠 SMART Features Category (#1–#20, individual ON/OFF toggles, ZERO native changes!)\n• #1 Auto-Detect Benchmark · #2 Voice Commands · #3 Offline Summary & Key Points\n• #5 Smart Auto-Naming · #6 Numbers/Times/URLs · #7 Dual-Line Bilingual .SRT\n• #9 Smart App Lock (PIN/Biometric) · #10 Local Wi-Fi Sync (Phone → PC)\n• #11 YouTube Chapters · #12 Speaker Turns · #13 SEO Hashtags · #14 Offline TTS\n• #15 PII Redactor · #16 Profanity Mask · #17 Script Heatmap · #18 Backup/Restore JSON\n• #19 Liquid Glass Quote Card (.PNG) · #20 Global Search (All History + Batch)\n• Batch 📁 Select Folder Upload (recursive audio/video scan) + Search/Filter/Rename/Re-run All\n• Beam 1/2/4/8 Selector + Widgets + Quick Settings Tile + Offline .PDF Export",
                                             apkUrl = "", apkName = "", apkSizeBytes = 0L, isLatest = false,
                                         )
                                 }
@@ -1025,8 +1086,14 @@ fun StudioScreen(
                         // ENGINE & PERFORMANCE
                         HorizontalDivider(color = pal.glassBorder)
                         Text("ENGINE & PERFORMANCE", color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("CPU Threads: $threads (higher = faster)", color = pal.textPrimary, fontSize = 12.sp)
-                        Slider(value = threads.toFloat(), onValueChange = { onUpdateThreads(it.toInt()) }, valueRange = 1f..4f, steps = 2)
+                        val maxDeviceThreads = remember { Runtime.getRuntime().availableProcessors().coerceIn(2, 32) }
+                        Text("CPU Threads: $threads / $maxDeviceThreads cores (higher = faster)", color = pal.textPrimary, fontSize = 12.sp)
+                        Slider(
+                            value = threads.toFloat().coerceIn(1f, maxDeviceThreads.toFloat()),
+                            onValueChange = { onUpdateThreads(it.toInt().coerceIn(1, maxDeviceThreads)) },
+                            valueRange = 1f..maxDeviceThreads.toFloat(),
+                            steps = (maxDeviceThreads - 2).coerceAtLeast(0),
+                        )
                         Text("Beam Width: B$beam (higher = more accurate)", color = pal.textPrimary, fontSize = 12.sp)
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(1 to "B1 Fast", 2 to "B2 Bal", 4 to "B4 Best", 8 to "B8 Max").forEach { (b, lbl) ->
@@ -1054,6 +1121,42 @@ fun StudioScreen(
                         }
                         Text("SRT Max Chars: $srtChars", color = pal.textPrimary, fontSize = 12.sp)
                         Slider(value = srtChars.toFloat(), onValueChange = { onUpdateSrtChars(it.toInt()) }, valueRange = 24f..80f)
+
+                        // 🧠 SMART FEATURES (Dedicated Category — Individual ON/OFF Toggles)
+                        HorizontalDivider(color = pal.glassBorder)
+                        Text("🧠 SMART FEATURES (ON / OFF)", color = pal.accentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("Isolated add-ons — ZERO change to native TinyASR engine!", color = pal.textSecondary, fontSize = 10.5.sp)
+                        SettingToggle("#1 Auto-Detect Benchmark", smAutoDetect, pal, onToggleSmAutoDetect)
+                        Text(smartBenchNote, color = pal.accentCyan, fontSize = 10.5.sp)
+                        GlassPill("⚡ Run 1s Benchmark", pal.accentEmerald, pal, onClick = onRunSmartBenchmark)
+                        SettingToggle("#2 Voice Commands (new line / पूर्ण विराम)", smVoiceCmd, pal, onToggleSmVoiceCmd)
+                        SettingToggle("#3 Auto-Summary & Key Points", smAutoSummary, pal, onToggleSmAutoSummary)
+                        SettingToggle("#5 Smart Auto-Naming (exports)", smAutoName, pal, onToggleSmAutoName)
+                        SettingToggle("#6 Numbers, Times & URLs Formatter", smNumFormat, pal, onToggleSmNumFormat)
+                        SettingToggle("#7 Bilingual Dual-Line .SRT", smBilingualSrt, pal, onToggleSmBilingualSrt)
+                        SettingToggle("#9 Smart App Lock (PIN / Biometric)", smAppLock, pal, onToggleSmAppLock)
+                        SettingToggle("#10 Local Wi-Fi Sync (Phone → PC)", smWifiSync, pal, onToggleSmWifiSync)
+                        if (smWifiSync) {
+                            OutlinedTextField(
+                                value = localPcUrl,
+                                onValueChange = { localPcUrl = it; onUpdateSmPcUrl(it) },
+                                label = { Text("PC LAN URL (http://192.168.x.x:8765)", fontSize = 10.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            GlassPill("📱 Send Transcript to PC", pal.accentCyan, pal, onClick = onSendToPcWifi)
+                        }
+                        OutlinedTextField(
+                            value = localBannedWords,
+                            onValueChange = { localBannedWords = it; onUpdateSmBannedWords(it) },
+                            label = { Text("#16 Custom Banned Words (a,b)", fontSize = 10.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlassPill("⬇ Backup JSON", pal.accentEmerald, pal, onClick = onBackupSettings)
+                            GlassPill("⬆ Restore JSON", pal.accentCyan, pal, onClick = onRestoreSettings)
+                        }
 
                         // CUSTOM FIND-REPLACE DICTIONARY
                         HorizontalDivider(color = pal.glassBorder)
@@ -1287,6 +1390,95 @@ fun StudioScreen(
                 confirmButton = { TextButton(onClick = { showCompareDialog = false }) { Text("Close") } },
             )
         }
+
+        // Smart Auto-Summary Dialog (100% Offline)
+        if (showSummaryDialog) {
+            val summaryText = remember(transcriptText) { SmartFeatures.extractSummary(transcriptText) }
+            AlertDialog(
+                onDismissRequest = { showSummaryDialog = false },
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
+                title = { Text("🧠 Smart Summary & Key Points", color = pal.accentEmerald, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                        Text(summaryText, color = pal.textPrimary, fontSize = 12.5.sp, lineHeight = 19.sp)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { onCopy(summaryText) }) { Text("⧉ Copy Summary", color = pal.accentCyan) } },
+                dismissButton = { TextButton(onClick = { showSummaryDialog = false }) { Text("Close") } },
+            )
+        }
+
+        // #11 / #13 Chapters & Hashtags Dialog
+        if (showChaptersDialog) {
+            val chText = remember(words.size, transcriptText) {
+                "YouTube Chapters:\n" + SmartFeatures.generateChapters(words) + "\n\nHashtags / Tags:\n" + SmartFeatures.generateHashtags(transcriptText)
+            }
+            AlertDialog(
+                onDismissRequest = { showChaptersDialog = false },
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
+                title = { Text("📑 Chapters & Hashtags", color = pal.accentCyan, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                        Text(chText, color = pal.textPrimary, fontSize = 12.5.sp, lineHeight = 19.sp)
+                    }
+                },
+                confirmButton = { TextButton(onClick = { onCopy(chText) }) { Text("⧉ Copy All", color = pal.accentEmerald) } },
+                dismissButton = { TextButton(onClick = { showChaptersDialog = false }) { Text("Close") } },
+            )
+        }
+
+        // #20 Global Search Across ALL History + Batch Transcripts
+        if (showGlobalSearchDialog) {
+            val q = globalSearchQuery.trim().lowercase()
+            val batchHits = batchItems.filter { it.text.isNotBlank() && (q.isEmpty() || it.text.lowercase().contains(q) || it.name.lowercase().contains(q)) }
+            val histHits = historyItems.mapIndexedNotNull { idx, h -> if (q.isEmpty() || h.lowercase().contains(q)) idx to h else null }
+            AlertDialog(
+                onDismissRequest = { showGlobalSearchDialog = false },
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
+                title = { Text("🌐 Global Search (All)", color = pal.accentAmber, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(Modifier.heightIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(value = globalSearchQuery, onValueChange = { globalSearchQuery = it }, label = { Text("Search History & Batch…") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (batchHits.isEmpty() && histHits.isEmpty()) Text("No matching transcripts found.", color = pal.textSecondary, fontSize = 12.sp)
+                            batchHits.forEach { b ->
+                                GlassCard(pal, Modifier.fillMaxWidth().clickable { openedBatchId = b.id; openedBatchName = b.name; onOpenBatch(b.id); activeTab = "studio"; showGlobalSearchDialog = false }, RoundedCornerShape(10.dp)) {
+                                    Column(Modifier.padding(8.dp)) {
+                                        Text("[Batch] ${b.name}", color = pal.accentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(b.text.take(120), color = pal.textPrimary, fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
+                            histHits.forEach { (i, h) ->
+                                GlassCard(pal, Modifier.fillMaxWidth().clickable { onRestoreHistory(h); showGlobalSearchDialog = false }, RoundedCornerShape(10.dp)) {
+                                    Column(Modifier.padding(8.dp)) {
+                                        Text("[History #${i + 1}]", color = pal.accentEmerald, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(h.take(120), color = pal.textPrimary, fontSize = 11.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { showGlobalSearchDialog = false }) { Text("Close") } },
+            )
+        }
+
+        // Smart App Lock Overlay (#9 Built-in Keyguard PIN / Fingerprint / Face)
+        if (!isAppUnlocked) {
+            Box(
+                modifier = Modifier.fillMaxSize().background(Color(0xF2020612)),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassCard(pal, Modifier.padding(24.dp), RoundedCornerShape(22.dp)) {
+                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("🔒 TinyASR Studio Locked", color = pal.accentCyan, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("Unlock with your phone PIN, Face or Fingerprint to view private transcripts.", color = pal.textSecondary, fontSize = 13.sp, textAlign = TextAlign.Center)
+                        GlassPill("Unlock Now", Color.White, pal, active = true, onClick = onRequestUnlock)
+                    }
+                }
+            }
+        }
     }
     }
     }
@@ -1431,8 +1623,14 @@ private fun StudioSidebarContent(
                     GlassPill(lbl, if (beam == b) Color.White else pal.accentAmber, pal, active = beam == b) { onSelectBeam(b) }
                 }
             }
-            Text("CPU Threads: $threads", color = pal.textPrimary, fontSize = 11.5.sp)
-            Slider(value = threads.toFloat(), onValueChange = { onUpdateThreads(it.toInt()) }, valueRange = 1f..4f, steps = 2)
+            val maxDeviceThreads = remember { Runtime.getRuntime().availableProcessors().coerceIn(2, 32) }
+            Text("CPU Threads: $threads / $maxDeviceThreads cores", color = pal.textPrimary, fontSize = 11.5.sp)
+            Slider(
+                value = threads.toFloat().coerceIn(1f, maxDeviceThreads.toFloat()),
+                onValueChange = { onUpdateThreads(it.toInt().coerceIn(1, maxDeviceThreads)) },
+                valueRange = 1f..maxDeviceThreads.toFloat(),
+                steps = (maxDeviceThreads - 2).coerceAtLeast(0),
+            )
             Text("SRT Max Chars: $srtChars", color = pal.textPrimary, fontSize = 11.5.sp)
             Slider(value = srtChars.toFloat(), onValueChange = { onUpdateSrtChars(it.toInt()) }, valueRange = 24f..80f)
 

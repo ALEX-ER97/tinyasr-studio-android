@@ -17,6 +17,8 @@
 -keep class com.tinyasr.studio.QuickRecordTileService { *; }
 -keep class com.tinyasr.studio.PdfHelper { *; }
 -keep class com.tinyasr.studio.BookmarkItem { *; }
+-keep class com.tinyasr.studio.SmartFeatures { *; }
+-keep class com.tinyasr.studio.SmartBenchmarkResult { *; }
 -keep class com.tinyasr.studio.StudioPrefs { *; }
 -keep class com.tinyasr.studio.ui.BatchItemUi { *; }
 

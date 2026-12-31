@@ -104,7 +104,8 @@ class TinyAsrEngine(private val context: Context) {
         withContext(Dispatchers.IO) {
             try {
                 lastError = null
-                activeThreads = threads.coerceIn(1, 4)
+                val maxCores = Runtime.getRuntime().availableProcessors().coerceIn(4, 32)
+                activeThreads = threads.coerceIn(1, maxCores)
                 useTinypar = tinypar
                 val vad = ensureUnpacked("silero_vad.onnx")
                 val paraPath = if (tinypar) ensureUnpacked("tinypar.tpar").absolutePath else ""

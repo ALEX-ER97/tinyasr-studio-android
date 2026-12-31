@@ -45,8 +45,12 @@ class StudioPrefs(context: Context) {
         set(v) = sp.edit().putInt("beam", v).apply()
 
     var threads: Int
-        get() = sp.getInt("threads", if (Runtime.getRuntime().availableProcessors() >= 6) 3 else Runtime.getRuntime().availableProcessors().coerceIn(2, 3))
-        set(v) = sp.edit().putInt("threads", v).apply()
+        get() {
+            val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+            val smartDefault = (cores / 2).coerceIn(2, 4).coerceAtMost(cores)
+            return sp.getInt("threads", smartDefault).coerceIn(1, cores.coerceIn(2, 32))
+        }
+        set(v) = sp.edit().putInt("threads", v.coerceIn(1, Runtime.getRuntime().availableProcessors().coerceIn(2, 32))).apply()
 
     var lowCpu: Boolean
         get() = sp.getBoolean("lowCpu", true) // Smooth & cool live recording by default!
@@ -132,6 +136,47 @@ class StudioPrefs(context: Context) {
         get() = sp.getString("customFillers", "") ?: ""
         set(v) = sp.edit().putString("customFillers", v).apply()
 
+    // 🧠 SMART Features individual ON/OFF toggles (all safe defaults!)
+    var smAutoDetect: Boolean
+        get() = sp.getBoolean("smAutoDetect", false)
+        set(v) = sp.edit().putBoolean("smAutoDetect", v).apply()
+
+    var smVoiceCmd: Boolean
+        get() = sp.getBoolean("smVoiceCmd", false)
+        set(v) = sp.edit().putBoolean("smVoiceCmd", v).apply()
+
+    var smAutoSummary: Boolean
+        get() = sp.getBoolean("smAutoSummary", true)
+        set(v) = sp.edit().putBoolean("smAutoSummary", v).apply()
+
+    var smAutoName: Boolean
+        get() = sp.getBoolean("smAutoName", false)
+        set(v) = sp.edit().putBoolean("smAutoName", v).apply()
+
+    var smNumFormat: Boolean
+        get() = sp.getBoolean("smNumFormat", false)
+        set(v) = sp.edit().putBoolean("smNumFormat", v).apply()
+
+    var smBilingualSrt: Boolean
+        get() = sp.getBoolean("smBilingualSrt", false)
+        set(v) = sp.edit().putBoolean("smBilingualSrt", v).apply()
+
+    var smAppLock: Boolean
+        get() = sp.getBoolean("smAppLock", false)
+        set(v) = sp.edit().putBoolean("smAppLock", v).apply()
+
+    var smWifiSync: Boolean
+        get() = sp.getBoolean("smWifiSync", false)
+        set(v) = sp.edit().putBoolean("smWifiSync", v).apply()
+
+    var smPcUrl: String
+        get() = sp.getString("smPcUrl", "") ?: ""
+        set(v) = sp.edit().putString("smPcUrl", v).apply()
+
+    var smBannedWords: String
+        get() = sp.getString("smBannedWords", "") ?: ""
+        set(v) = sp.edit().putString("smBannedWords", v).apply()
+
     var lastUpdateCheckMs: Long
         get() = sp.getLong("lastUpdateCheckMs", 0L)
         set(v) = sp.edit().putLong("lastUpdateCheckMs", v).apply()
@@ -216,6 +261,9 @@ class StudioPrefs(context: Context) {
             .remove("animateWaves").remove("autoDraft").remove("silencePause").remove("copyFormat")
             .remove("keepScreenOn").remove("autoScroll").remove("autoCleanCache").remove("autoCheckUpdates")
             .remove("autoStopMinutes").remove("customFillers")
+            .remove("smAutoDetect").remove("smVoiceCmd").remove("smAutoSummary")
+            .remove("smAutoName").remove("smNumFormat").remove("smBilingualSrt")
+            .remove("smAppLock").remove("smWifiSync")
             .apply()
     }
 }

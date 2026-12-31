@@ -1,6 +1,7 @@
 package com.tinyasr.studio
 
 import android.Manifest
+import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -14,7 +15,9 @@ import android.media.PlaybackParams
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -86,6 +89,21 @@ class MainActivity : ComponentActivity() {
     private var autoCheckUpdates = mutableStateOf(true)
     private var autoStopMinutes = mutableStateOf(0)
     private var customFillers = mutableStateOf("")
+    // 🧠 SMART Features toggles (all isolated — zero impact on native core!)
+    private var smAutoDetect = mutableStateOf(false)
+    private var smVoiceCmd = mutableStateOf(false)
+    private var smAutoSummary = mutableStateOf(true)
+    private var smAutoName = mutableStateOf(false)
+    private var smNumFormat = mutableStateOf(false)
+    private var smBilingualSrt = mutableStateOf(false)
+    private var smAppLock = mutableStateOf(false)
+    private var smWifiSync = mutableStateOf(false)
+    private var smPcUrl = mutableStateOf("")
+    private var smBannedWords = mutableStateOf("")
+    private var tts: TextToSpeech? = null
+    private var isSpeaking = mutableStateOf(false)
+    private var smartBenchNote = mutableStateOf("Tap Run Benchmark to auto-tune for your device")
+    private var isAppUnlocked = mutableStateOf(true)
     private var hasNewUpdateBadge = mutableStateOf(false)
     private var hasSavedBatchSession = mutableStateOf(false)
     private val bookmarks = mutableStateListOf<BookmarkItem>()
@@ -171,6 +189,10 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
     }
 
+    private val unlockLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        if (res.resultCode == RESULT_OK) { isAppUnlocked.value = true; toast("Unlocked!") }
+        else toast("Authentication required")
+    }
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) {
@@ -190,6 +212,52 @@ class MainActivity : ComponentActivity() {
             uris.forEach { u -> batchEntries.add(BatchEntry(++batchSeq, u, getDisplayName(u))) }
             syncBatchUi()
         }
+    }
+    private val batchFolderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri: Uri? ->
+        if (treeUri != null) {
+            lifecycleScope.launch(Dispatchers.IO) {
+                val found = mutableListOf<Pair<Uri, String>>()
+                fun walk(parentDocId: String) {
+                    val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+                    try {
+                        contentResolver.query(
+                            childrenUri,
+                            arrayOf(
+                                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                            ),
+                            null, null, null,
+                        )?.use { c ->
+                            while (c.moveToNext()) {
+                                val docId = c.getString(0)
+                                val name = c.getString(1) ?: "file"
+                                val mime = c.getString(2) ?: ""
+                                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                    walk(docId)
+                                } else if (mime.startsWith("audio/") || mime.startsWith("video/") ||
+                                    Regex("""\.(mp3|wav|m4a|ogg|opus|flac|aac|wma|amr|webm|mp4|mkv|mov|avi|3gp)$""", RegexOption.IGNORE_CASE).containsMatchIn(name)
+                                ) {
+                                    found.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId) to name)
+                                }
+                            }
+                        }
+                    } catch (_: Throwable) {}
+                }
+                walk(DocumentsContract.getTreeDocumentId(treeUri))
+                withContext(Dispatchers.Main) {
+                    if (found.isEmpty()) toast("No audio/video files found in folder")
+                    else {
+                        found.forEach { (u, nm) -> batchEntries.add(BatchEntry(++batchSeq, u, nm)) }
+                        syncBatchUi()
+                        toast("Added ${found.size} file(s) from folder!")
+                    }
+                }
+            }
+        }
+    }
+    private val backupRestorePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) restoreFullSettingsJson(uri)
     }
     private val saveDocLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
         if (uri != null) {
@@ -236,6 +304,16 @@ class MainActivity : ComponentActivity() {
         autoCheckUpdates.value = prefs.autoCheckUpdates
         autoStopMinutes.value = prefs.autoStopMinutes
         customFillers.value = prefs.customFillers
+        smAutoDetect.value = prefs.smAutoDetect
+        smVoiceCmd.value = prefs.smVoiceCmd
+        smAutoSummary.value = prefs.smAutoSummary
+        smAutoName.value = prefs.smAutoName
+        smNumFormat.value = prefs.smNumFormat
+        smBilingualSrt.value = prefs.smBilingualSrt
+        smAppLock.value = prefs.smAppLock
+        smWifiSync.value = prefs.smWifiSync
+        smPcUrl.value = prefs.smPcUrl
+        smBannedWords.value = prefs.smBannedWords
         srtChars.value = prefs.srtChars
         copyFormat.value = prefs.copyFormat
         ctxTitle.value = prefs.ctxTitle
@@ -257,7 +335,7 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         if (intent.action == ACTION_WIDGET_RECORD) {
-            if (!isRecording.value) toggleRecord()
+            if (isAppUnlocked.value && !isRecording.value) toggleRecord()
             return
         }
         val uri: Uri? = when (intent.action) {
@@ -309,6 +387,16 @@ class MainActivity : ComponentActivity() {
             try { File(cacheDir, "last_recording.wav").takeIf { it.exists() }?.delete() } catch (_: Throwable) {}
         }
         refreshCachedApks()
+        if (smAppLock.value) {
+            val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+            if (km.isDeviceSecure) {
+                isAppUnlocked.value = false
+                @Suppress("DEPRECATION")
+                val lockIntent = km.createConfirmDeviceCredentialIntent("TinyASR Studio Lock", "Unlock your private transcripts")
+                if (lockIntent != null) unlockLauncher.launch(lockIntent)
+                else isAppUnlocked.value = true
+            }
+        }
         hasSavedBatchSession.value = File(filesDir, "last_batch_session.json").let { it.exists() && it.length() > 10L }
         val recFilter = IntentFilter().apply {
             addAction(RecordingService.BROADCAST_STOP)
@@ -329,6 +417,16 @@ class MainActivity : ComponentActivity() {
         val ver = try { engine.version() } catch (_: Throwable) { 0 }
         status.value = "Ready (TinyASR v$ver · HI & EN Offline · ${threads.value}T)"
 
+        // #1 Smart Auto-Detect Benchmark on launch if toggle enabled
+        if (smAutoDetect.value) {
+            lifecycleScope.launch {
+                val r = SmartFeatures.runBenchmark(this@MainActivity)
+                threads.value = r.threads; prefs.threads = r.threads; engine.setThreads(r.threads)
+                beam.value = r.beam; prefs.beam = r.beam
+                lowCpu.value = r.lowCpu; prefs.lowCpu = r.lowCpu
+                smartBenchNote.value = "${r.tier} (${r.ms}ms · ${r.cores}C · %.1fGB) → Auto ${r.threads}T · B${r.beam}".format(r.ramGb)
+            }
+        }
         // Optional 24h silent update check
         if (autoCheckUpdates.value && System.currentTimeMillis() - prefs.lastUpdateCheckMs > 24L * 3600_000L) {
             lifecycleScope.launch {
@@ -384,6 +482,68 @@ class MainActivity : ComponentActivity() {
                 onUpdateAutoStopMinutes = { autoStopMinutes.value = it; prefs.autoStopMinutes = it },
                 customFillers = customFillers.value,
                 onUpdateCustomFillers = { customFillers.value = it; prefs.customFillers = it },
+                // 🧠 SMART Features
+                smAutoDetect = smAutoDetect.value,
+                onToggleSmAutoDetect = { smAutoDetect.value = it; prefs.smAutoDetect = it },
+                smVoiceCmd = smVoiceCmd.value,
+                onToggleSmVoiceCmd = { smVoiceCmd.value = it; prefs.smVoiceCmd = it },
+                smAutoSummary = smAutoSummary.value,
+                onToggleSmAutoSummary = { smAutoSummary.value = it; prefs.smAutoSummary = it },
+                smAutoName = smAutoName.value,
+                onToggleSmAutoName = { smAutoName.value = it; prefs.smAutoName = it },
+                smNumFormat = smNumFormat.value,
+                onToggleSmNumFormat = { smNumFormat.value = it; prefs.smNumFormat = it },
+                smBilingualSrt = smBilingualSrt.value,
+                onToggleSmBilingualSrt = { smBilingualSrt.value = it; prefs.smBilingualSrt = it },
+                smAppLock = smAppLock.value,
+                onToggleSmAppLock = { enabled ->
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    if (enabled && !km.isDeviceSecure) toast("Set a phone PIN/Fingerprint first")
+                    else { smAppLock.value = enabled; prefs.smAppLock = enabled; toast(if (enabled) "App Lock ON" else "App Lock OFF") }
+                },
+                smWifiSync = smWifiSync.value,
+                onToggleSmWifiSync = { smWifiSync.value = it; prefs.smWifiSync = it },
+                smPcUrl = smPcUrl.value,
+                onUpdateSmPcUrl = { smPcUrl.value = it; prefs.smPcUrl = it },
+                smBannedWords = smBannedWords.value,
+                onUpdateSmBannedWords = { smBannedWords.value = it; prefs.smBannedWords = it },
+                isSpeaking = isSpeaking.value,
+                onToggleSpeak = { toggleReadAloud() },
+                onShareQuoteCard = { shareQuoteCardPoster() },
+                onBackupSettings = { backupFullSettingsJson() },
+                onRestoreSettings = { backupRestorePicker.launch(arrayOf("application/json", "*/*")) },
+                onAddBatchFolder = { batchFolderPicker.launch(null) },
+                smartBenchNote = smartBenchNote.value,
+                onRunSmartBenchmark = {
+                    lifecycleScope.launch {
+                        smartBenchNote.value = "Running 1s benchmark…"
+                        val r = SmartFeatures.runBenchmark(this@MainActivity)
+                        threads.value = r.threads; prefs.threads = r.threads; engine.setThreads(r.threads)
+                        beam.value = r.beam; prefs.beam = r.beam
+                        lowCpu.value = r.lowCpu; prefs.lowCpu = r.lowCpu
+                        smartBenchNote.value = "${r.tier} (${r.ms}ms · ${r.cores}C · %.1fGB) → ${r.threads}T · B${r.beam}".format(r.ramGb)
+                        toast("Benchmark: ${r.tier} (${r.threads}T · B${r.beam})")
+                    }
+                },
+                onSendToPcWifi = {
+                    val txt = transcriptText.value
+                    if (txt.isBlank()) toast("No transcript to send")
+                    else if (smPcUrl.value.isBlank()) toast("Enter PC LAN URL in Settings → SMART")
+                    else lifecycleScope.launch {
+                        try {
+                            val title = openedBatchId?.let { id -> batchEntries.find { it.id == id }?.name } ?: "Android Recording"
+                            val msg = SmartFeatures.sendToPcWifi(smPcUrl.value, title, langMode.value, txt)
+                            toast(msg)
+                        } catch (ex: Throwable) { toast("Wi-Fi sync error: ${ex.message}") }
+                    }
+                },
+                isAppUnlocked = isAppUnlocked.value,
+                onRequestUnlock = {
+                    val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                    @Suppress("DEPRECATION")
+                    val li = km.createConfirmDeviceCredentialIntent("TinyASR Studio Lock", "Unlock your private transcripts")
+                    if (li != null) unlockLauncher.launch(li) else isAppUnlocked.value = true
+                },
                 bookmarks = bookmarks,
                 onAddBookmark = { sec, note ->
                     bookmarks.add(BookmarkItem(sec, note))
@@ -824,7 +984,10 @@ class MainActivity : ComponentActivity() {
                     )
                     e.words = collected
                     val rawTxt = ExportHelper.wordsToText(collected)
-                    e.text = if (dictionaryRules.isNotEmpty()) ExportHelper.applyDictionary(rawTxt, dictionaryRules) else rawTxt
+                    var processed = if (dictionaryRules.isNotEmpty()) ExportHelper.applyDictionary(rawTxt, dictionaryRules) else rawTxt
+                    if (smVoiceCmd.value) processed = SmartFeatures.applyVoiceCommands(processed)
+                    if (smNumFormat.value) processed = SmartFeatures.formatNumbersUrls(processed)
+                    e.text = processed
                     e.speedRtf = rtf
                     e.status = "done"; e.progress = 1f
                     if (openedBatchId == e.id) {
@@ -1059,6 +1222,8 @@ class MainActivity : ComponentActivity() {
                 if (dictionaryRules.isNotEmpty()) {
                     transcriptText.value = ExportHelper.applyDictionary(transcriptText.value, dictionaryRules)
                 }
+                if (smVoiceCmd.value) transcriptText.value = SmartFeatures.applyVoiceCommands(transcriptText.value)
+                if (smNumFormat.value) transcriptText.value = SmartFeatures.formatNumbersUrls(transcriptText.value)
                 speedRtf.value = rtf
                 status.value = "Done ($chosenLang) · %.1f× RT".format(rtf)
                 progress.value = 0f
@@ -1075,6 +1240,10 @@ class MainActivity : ComponentActivity() {
         status.value = "Media removed"; toast("Removed")
     }
 
+    private fun smartOutName(ext: String): String =
+        if (smAutoName.value && transcriptText.value.isNotBlank()) SmartFeatures.suggestFilename(transcriptText.value, ext)
+        else "tinyasr-${System.currentTimeMillis() / 1000}.$ext"
+
     private fun exportTranscript(ext: String, saveToFile: Boolean) {
         if (ext == "pdf") {
             val txt = if (romanize.value) ExportHelper.devanagariToRoman(transcriptText.value) else transcriptText.value
@@ -1088,12 +1257,13 @@ class MainActivity : ComponentActivity() {
                     bookmarks = bookmarks.toList(),
                 )
                 pendingSaveContent = ""
-                saveDocLauncher.launch("tinyasr-${System.currentTimeMillis() / 1000}.pdf")
+                saveDocLauncher.launch(smartOutName("pdf"))
             } catch (e: Throwable) { toast("PDF error: ${e.message}") }
             return
         }
         val text = when (ext) {
-            "srt" -> ExportHelper.toSrt(words, srtChars.value, romanize.value)
+            "srt" -> if (smBilingualSrt.value) SmartFeatures.toBilingualSrt(words, srtChars.value) else ExportHelper.toSrt(words, srtChars.value, romanize.value)
+            "dual_srt" -> SmartFeatures.toBilingualSrt(words, srtChars.value)
             "vtt" -> ExportHelper.toVtt(words, srtChars.value, romanize.value)
             "lrc" -> ExportHelper.toLrc(words, srtChars.value, romanize.value)
             "md" -> ExportHelper.toMarkdown(words, langMode.value, srtChars.value, romanize.value, bookmarks)
@@ -1104,7 +1274,8 @@ class MainActivity : ComponentActivity() {
         if (saveToFile) {
             pendingSaveBytes = null
             pendingSaveContent = text
-            saveDocLauncher.launch("tinyasr-${System.currentTimeMillis() / 1000}.$ext")
+            val realExt = if (ext == "dual_srt") "bilingual.srt" else ext
+            saveDocLauncher.launch(smartOutName(realExt))
         } else {
             val mime = if (ext == "json") "application/json" else "text/plain"
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_TEXT, text) }, "Export .$ext"))
@@ -1163,9 +1334,130 @@ class MainActivity : ComponentActivity() {
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
 
+    private fun toggleReadAloud() {
+        val txt = if (romanize.value) ExportHelper.devanagariToRoman(transcriptText.value) else transcriptText.value
+        if (isSpeaking.value) {
+            try { tts?.stop() } catch (_: Throwable) {}
+            isSpeaking.value = false
+            return
+        }
+        if (txt.isBlank()) { toast("Nothing to read"); return }
+        if (tts == null) {
+            tts = TextToSpeech(this) { st ->
+                if (st == TextToSpeech.SUCCESS) speakNow(txt)
+                else runOnUiThread { toast("TTS engine unavailable") }
+            }
+        } else speakNow(txt)
+    }
+
+    private fun speakNow(txt: String) {
+        val loc = if (txt.any { it in '\u0900'..'\u097F' }) java.util.Locale("hi", "IN") else java.util.Locale.ENGLISH
+        try {
+            tts?.language = loc
+            tts?.setOnUtteranceProgressListener(object : android.speech.tts.UtteranceProgressListener() {
+                override fun onStart(id: String?) { runOnUiThread { isSpeaking.value = true } }
+                override fun onDone(id: String?) { runOnUiThread { isSpeaking.value = false } }
+                @Deprecated("Deprecated")
+                override fun onError(id: String?) { runOnUiThread { isSpeaking.value = false } }
+            })
+            tts?.speak(txt.take(3800), TextToSpeech.QUEUE_FLUSH, null, "tinyasr_tts")
+        } catch (e: Throwable) { toast("TTS error: ${e.message}") }
+    }
+
+    private fun shareQuoteCardPoster() {
+        val txt = if (romanize.value) ExportHelper.devanagariToRoman(transcriptText.value) else transcriptText.value
+        if (txt.isBlank()) { toast("Nothing to create poster from"); return }
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val outFile = SmartFeatures.renderQuoteCardPng(txt, File(cacheDir, "tinyasr_quote_card.png"))
+                withContext(Dispatchers.Main) {
+                    val uri = androidx.core.content.FileProvider.getUriForFile(this@MainActivity, "${packageName}.fileprovider", outFile)
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "image/png"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }, "Share Quote Card Poster"))
+                }
+            } catch (e: Throwable) { withContext(Dispatchers.Main) { toast("Poster error: ${e.message}") } }
+        }
+    }
+
+    private fun backupFullSettingsJson() {
+        try {
+            val root = org.json.JSONObject()
+                .put("app", "TinyASR Studio Android")
+                .put("themePreset", themePreset.value)
+                .put("isDark", isDark.value)
+                .put("langMode", langMode.value)
+                .put("beam", beam.value)
+                .put("threads", threads.value)
+                .put("lowCpu", lowCpu.value)
+                .put("tinypar", tinypar.value)
+                .put("autoStopMinutes", autoStopMinutes.value)
+                .put("srtChars", srtChars.value)
+                .put("customFillers", customFillers.value)
+                .put("smAutoDetect", smAutoDetect.value)
+                .put("smAutoSummary", smAutoSummary.value)
+                .put("smAppLock", smAppLock.value)
+                .put("smBannedWords", smBannedWords.value)
+                .put("smAutoName", smAutoName.value)
+                .put("smNumFormat", smNumFormat.value)
+                .put("smBilingualSrt", smBilingualSrt.value)
+                .put("smVoiceCmd", smVoiceCmd.value)
+                .put("smWifiSync", smWifiSync.value)
+                .put("smPcUrl", smPcUrl.value)
+                .put("dictionary", org.json.JSONArray().apply { dictionaryRules.forEach { put(org.json.JSONObject().put("from", it.from).put("to", it.to)) } })
+                .put("profiles", org.json.JSONArray().apply { profiles.forEach { put(org.json.JSONObject().put("name", it.name).put("title", it.title).put("desc", it.desc).put("caption", it.caption).put("score", it.score.toDouble())) } })
+            pendingSaveBytes = null
+            pendingSaveContent = root.toString(2)
+            saveDocLauncher.launch("tinyasr-settings-backup.json")
+        } catch (e: Throwable) { toast("Backup error: ${e.message}") }
+    }
+
+    private fun restoreFullSettingsJson(uri: Uri) {
+        try {
+            val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: return
+            val o = org.json.JSONObject(raw)
+            if (o.has("themePreset")) { themePreset.value = o.getString("themePreset"); prefs.themePreset = themePreset.value }
+            if (o.has("isDark")) { isDark.value = o.getBoolean("isDark"); prefs.isDark = isDark.value }
+            if (o.has("langMode")) { langMode.value = o.getString("langMode"); prefs.langMode = langMode.value }
+            if (o.has("beam")) { beam.value = o.getInt("beam"); prefs.beam = beam.value }
+            if (o.has("threads")) { threads.value = o.getInt("threads"); prefs.threads = threads.value }
+            if (o.has("lowCpu")) { lowCpu.value = o.getBoolean("lowCpu"); prefs.lowCpu = lowCpu.value }
+            if (o.has("tinypar")) { tinypar.value = o.getBoolean("tinypar"); prefs.tinypar = tinypar.value }
+            if (o.has("autoStopMinutes")) { autoStopMinutes.value = o.getInt("autoStopMinutes"); prefs.autoStopMinutes = autoStopMinutes.value }
+            if (o.has("srtChars")) { srtChars.value = o.getInt("srtChars"); prefs.srtChars = srtChars.value }
+            if (o.has("customFillers")) { customFillers.value = o.getString("customFillers"); prefs.customFillers = customFillers.value }
+            if (o.has("smAutoDetect")) { smAutoDetect.value = o.getBoolean("smAutoDetect"); prefs.smAutoDetect = smAutoDetect.value }
+            if (o.has("smAutoSummary")) { smAutoSummary.value = o.getBoolean("smAutoSummary"); prefs.smAutoSummary = smAutoSummary.value }
+            if (o.has("smAutoName")) { smAutoName.value = o.getBoolean("smAutoName"); prefs.smAutoName = smAutoName.value }
+            if (o.has("smNumFormat")) { smNumFormat.value = o.getBoolean("smNumFormat"); prefs.smNumFormat = smNumFormat.value }
+            if (o.has("smBilingualSrt")) { smBilingualSrt.value = o.getBoolean("smBilingualSrt"); prefs.smBilingualSrt = smBilingualSrt.value }
+            if (o.has("smVoiceCmd")) { smVoiceCmd.value = o.getBoolean("smVoiceCmd"); prefs.smVoiceCmd = smVoiceCmd.value }
+            if (o.has("smWifiSync")) { smWifiSync.value = o.getBoolean("smWifiSync"); prefs.smWifiSync = smWifiSync.value }
+            if (o.has("smBannedWords")) { smBannedWords.value = o.getString("smBannedWords"); prefs.smBannedWords = smBannedWords.value }
+            if (o.has("smPcUrl")) { smPcUrl.value = o.getString("smPcUrl"); prefs.smPcUrl = smPcUrl.value }
+            o.optJSONArray("dictionary")?.let { arr ->
+                dictionaryRules.clear()
+                for (i in 0 until arr.length()) { val r = arr.getJSONObject(i); dictionaryRules.add(DictionaryRule(r.getString("from"), r.optString("to"))) }
+                prefs.saveDictionary(dictionaryRules)
+            }
+            o.optJSONArray("profiles")?.let { arr ->
+                profiles.clear()
+                for (i in 0 until arr.length()) {
+                    val p = arr.getJSONObject(i)
+                    profiles.add(ContextProfile(p.getString("name"), p.optString("title"), p.optString("desc"), p.optString("caption"), p.optDouble("score", 1.5).toFloat()))
+                }
+                prefs.saveProfiles(profiles)
+            }
+            toast("All settings restored!")
+        } catch (e: Throwable) { toast("Restore error: ${e.message}") }
+    }
+
     override fun onDestroy() {
         isRecording.value = false
         recordJob?.cancel()
+        try { tts?.stop(); tts?.shutdown() } catch (_: Throwable) {}
         try { unregisterReceiver(stopRecReceiver) } catch (_: Throwable) {}
         releasePlayer()
         engine.freeRam()

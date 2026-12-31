@@ -223,6 +223,12 @@
             <button class="btn btn-sm" id="btnBookmarkNow" title="Bookmark current playback timestamp">★ Mark</button>
             <button class="btn btn-sm" id="btnTrimToggle" title="Offline Audio Trim / Clip before transcribe (FFmpeg)">✂ Trim</button>
             <button class="btn btn-sm" id="btnCompare" title="Save Snapshot A & Compare A vs B (e.g. B1 vs B4)">⇆ Diff</button>
+          <button class="btn btn-sm" id="btnSmartSummary" title="Offline Auto-Summary & Key Points (Top 5 bullets + Actions + Numbers)">🧠 Summary</button>
+          <button class="btn btn-sm" id="btnChapters" title="Generate YouTube Chapters (#11) & Hashtags (#13)">📑 Ch.</button>
+          <button class="btn btn-sm" id="btnReadAloud" title="Offline Read-Aloud TTS (#14)">🔊 Read</button>
+          <button class="btn btn-sm" id="btnQuoteCard" title="Create Liquid Glass Quote Poster PNG (#19)">🖼 Card</button>
+          <button class="btn btn-sm" id="btnGlobalSearch" title="Global Search across ALL History & Batch transcripts (#20)">🌐 Search</button>
+          <button class="btn btn-sm" id="btnWifiSync" title="Local Wi-Fi Sync Inbox (Phone → PC)">📱 Sync</button>
             <button class="btn btn-sm" id="btnUndo" title="Undo (Ctrl+Z)" hidden>↶</button>
             <button class="btn btn-sm" id="btnRedo" title="Redo (Ctrl+Y)" hidden>↷</button>
           </div>
@@ -255,6 +261,13 @@
           <button class="btn btn-sm" id="btnRmFillers">Remove Fillers (um/uh/मतलब)</button>
           <button class="btn btn-sm" id="btnFixPunct">Fix Spacing &amp; Capitalize</button>
           <button class="btn btn-sm" id="btnAutoCap">Auto-Capitalize</button>
+          <button class="btn btn-sm" id="btnSmartFormat" title="Format Hindi/English numbers, times & URLs (e.g. साढ़े चार बजे → 4:30)">123 Format</button>
+          <button class="btn btn-sm" id="btnVoiceCmdApply" title="Apply voice commands (new line / full stop / comma)">🎙 Voice Cmd</button>
+          <button class="btn btn-sm" id="btnOllamaProof" title="Local AI Proofread via Ollama (127.0.0.1:11434, optional)">✨ AI Proofread</button>
+          <button class="btn btn-sm" id="btnSpeakerTurns" title="Format dialogue as Speaker A / Speaker B (#12)">👥 Dialogue</button>
+          <button class="btn btn-sm" id="btnRedactPii" title="Mask phone numbers, emails, OTPs & 12-digit IDs (#15)">🔒 Redact PII</button>
+          <button class="btn btn-sm" id="btnMaskAbuse" title="Mask profanity / custom banned words (#16)">🛡 Safe Mask</button>
+          <button class="btn btn-sm" id="btnSilenceCut" title="Jump-cut long silences from audio via local FFmpeg">✂ Cut Silence</button>
           <button class="btn btn-sm" id="btnRomanToDeva" title="Basic Roman Hinglish → Devanagari convert">A → अ</button>
           <button class="btn btn-sm" id="btnSwapDanda">। ↔ . Swap</button>
           <input class="glass-input" id="customFillersInput" placeholder="Custom remove words (comma separated)" style="width:220px;height:30px;font-size:11.5px;" />
@@ -273,6 +286,11 @@
 
         <!-- Saved Bookmarks / Highlights Strip -->
         <div class="bookmarks-strip" id="bookmarksStrip" hidden></div>
+        <!-- #17 Script Ratio & Language Heatmap Bar -->
+        <div class="heatmap-wrap" id="scriptHeatmapWrap" hidden>
+          <div class="heatmap-bar" id="scriptHeatmapBar"></div>
+          <div class="heatmap-legend"><span><i style="background:#34d399;"></i>HI</span><span><i style="background:#38bdf8;"></i>EN</span><span><i style="background:#fbbf24;"></i>Mix</span></div>
+        </div>
 
         <!-- Custom Liquid Glass Audio / Video Player -->
         <div class="player-wrap" id="playerWrap">
@@ -328,6 +346,7 @@
             <span style="font-size:11.5px;">Export:</span>
             <button class="btn btn-sm" id="btnExpTxt" disabled>.TXT</button>
             <button class="btn btn-sm" id="btnExpSrt" disabled>.SRT</button>
+            <button class="btn btn-sm" id="btnExpDualSrt" disabled title="Bilingual Dual-Line .SRT (Devanagari + Roman Hinglish)">Dual .SRT</button>
             <button class="btn btn-sm" id="btnExpVtt" disabled>.VTT</button>
             <button class="btn btn-sm" id="btnExpLrc" disabled>.LRC</button>
             <button class="btn btn-sm" id="btnExpMd" disabled>.MD</button>
@@ -378,12 +397,20 @@
           </div>
         </div>
 
-        <label class="batch-drop" id="batchDropLabel">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="26" height="26" style="color:var(--c-cyan);"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <div style="font-weight:700;">Click to add multiple files or drop them here</div>
-          <div style="font-size:12px;color:var(--text-3);">Choose language individually per file or use global mode</div>
-          <input type="file" id="batchFileInput" multiple accept="audio/*,video/*,.opus,.ogg,.mkv,.flac,.amr,.wma" style="display:none;" />
-        </label>
+        <div class="dock-group" style="justify-content:center;gap:10px;margin-bottom:8px;flex-wrap:wrap;">
+          <label class="batch-drop" id="batchDropLabel" style="flex:1;min-width:220px;margin:0;">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="24" height="24" style="color:var(--c-cyan);"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            <div style="font-weight:700;">Add Multiple Files (or drop)</div>
+            <div style="font-size:11.5px;color:var(--text-3);">Audio / Video files</div>
+            <input type="file" id="batchFileInput" multiple accept="audio/*,video/*,.opus,.ogg,.mkv,.flac,.amr,.wma" style="display:none;" />
+          </label>
+          <label class="batch-drop" id="batchFolderLabel" style="flex:0 0 220px;margin:0;border-color:var(--c-emerald);">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="24" height="24" style="color:var(--c-emerald);"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+            <div style="font-weight:700;">📁 Select Folder</div>
+            <div style="font-size:11.5px;color:var(--text-3);">Auto-pick audio/video inside</div>
+            <input type="file" id="batchFolderInput" webkitdirectory directory multiple style="display:none;" />
+          </label>
+        </div>
 
         <div class="batch-list" id="batchList"></div>
       </div>
@@ -438,7 +465,7 @@
             <small id="coiHint">Checking cross-origin isolation…</small>
           </div>
           <div class="slider-wrap">
-            <input type="range" id="setThreads" min="1" max="8" step="1" value="4" />
+            <input type="range" id="setThreads" min="1" max="32" step="1" value="4" />
             <span class="slider-val" id="valThreads">4</span>
           </div>
         </div>
@@ -527,6 +554,63 @@
             <option value="Inter">Inter</option>
             <option value="Arial">Arial</option>
           </select>
+        </div>
+      </div>
+
+      <!-- 🧠 SMART Features Category (All Individual ON/OFF Toggles — Zero Impact on Native Core!) -->
+      <div class="setting-section">
+        <h3>🧠 SMART Features (ON / OFF)</h3>
+        <div style="font-size:11px;color:var(--text-3);margin-bottom:4px;">Isolated add-ons — turning OFF restores 100% pure engine behavior.</div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#1 Smart Auto-Detect Benchmark</span><small id="smartBenchNote">Auto-pick best Threads / Beam / Low-CPU for your device</small></div>
+          <label class="toggle"><input type="checkbox" id="smAutoDetect" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="dock-group">
+          <button class="btn btn-sm btn-primary" id="btnRunBench">⚡ Run 1s Benchmark</button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#2 Voice Commands</span><small>"नई लाइन" / "new line", "पूर्ण विराम", "कॉमा", "अंडू"</small></div>
+          <label class="toggle"><input type="checkbox" id="smVoiceCmd" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#3 Auto-Summary &amp; Key Points</span><small>100% offline bullets, actions &amp; numbers extractor</small></div>
+          <label class="toggle"><input type="checkbox" id="smAutoSummary" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#4 Silence / Pause Cutter (FFmpeg)</span><small>Jump-cut long silences from audio/video</small></div>
+          <label class="toggle"><input type="checkbox" id="smSilenceCut" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#5 Smart Auto-Naming</span><small>Use first keywords as export filename (e.g. Death_Note.txt)</small></div>
+          <label class="toggle"><input type="checkbox" id="smAutoName" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#6 Numbers, Times &amp; URLs</span><small>"पचहत्तर परसेंट" → 75%, "साढ़े चार बजे" → 4:30, "डॉट कॉम" → .com</small></div>
+          <label class="toggle"><input type="checkbox" id="smNumFormat" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#7 Bilingual Dual-Line .SRT</span><small>Devanagari + Roman Hinglish stacked subtitles</small></div>
+          <label class="toggle"><input type="checkbox" id="smBilingualSrt" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#8 Local AI Proofreader (Ollama)</span><small>Optional PC-only homophone/grammar fix (127.0.0.1:11434)</small></div>
+          <label class="toggle"><input type="checkbox" id="smOllama" /><span class="toggle-track"></span></label>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <select class="glass-select" id="smOllamaModel"><option value="">— Ollama Model —</option></select>
+          <button class="btn btn-sm" id="btnCheckOllama">Check</button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#10 Local Wi-Fi Sync (Phone → PC)</span><small>Start server with <code>--lan</code> to send from Android</small></div>
+          <label class="toggle"><input type="checkbox" id="smWifiSync" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#16 Custom Banned Words (Safe Mask)</span><small>Comma-separated words masked with ***</small></div>
+        </div>
+        <input class="glass-input" id="smBannedWords" placeholder="word1, word2 (optional)" />
+        <div class="dock-group" style="margin-top:6px;">
+          <button class="btn btn-sm btn-primary" id="btnBackupSettings">⬇ Backup Settings (.JSON)</button>
+          <label class="btn btn-sm file-input-wrap">⬆ Restore (.JSON)<input type="file" id="restoreSettingsInput" accept=".json,application/json" style="display:none;" /></label>
         </div>
       </div>
 
@@ -716,6 +800,77 @@
         <button class="btn btn-icon btn-sm" id="btnCloseStats">✕</button>
       </div>
       <div id="statsBody" class="stats-grid"></div>
+    </div>
+  </div>
+
+  <!-- #11/#13 Chapters & Hashtags Modal -->
+  <div class="modal-backdrop" id="chaptersModal">
+    <div class="modal-card glass" style="width:min(560px,96vw);">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;font-size:16px;color:var(--c-cyan);">📑 YouTube Chapters &amp; Hashtags</h2>
+        <button class="btn btn-icon btn-sm" id="btnCloseChapters">✕</button>
+      </div>
+      <div id="chaptersBody" class="compare-body" style="max-height:340px;"></div>
+      <div class="dock-group">
+        <button class="btn btn-sm btn-primary" id="btnCopyChapters">⧉ Copy All</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- #19 Quote Poster Card Modal -->
+  <div class="modal-backdrop" id="quoteCardModal">
+    <div class="modal-card glass" style="width:min(460px,96vw);">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;font-size:16px;color:var(--c-emerald);">🖼 Liquid Glass Quote Card</h2>
+        <button class="btn btn-icon btn-sm" id="btnCloseQuoteCard">✕</button>
+      </div>
+      <img id="quoteCardPreview" alt="Quote Poster" style="width:100%;border-radius:14px;border:1px solid var(--glass-border);" />
+      <div class="dock-group">
+        <button class="btn btn-sm btn-primary" id="btnDownloadQuoteCard">⬇ Download .PNG</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- #20 Global Search Modal (History + Batch) -->
+  <div class="modal-backdrop" id="globalSearchModal">
+    <div class="modal-card glass" style="width:min(620px,96vw);">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;font-size:16px;color:var(--c-amber);">🌐 Search ALL History &amp; Batch</h2>
+        <button class="btn btn-icon btn-sm" id="btnCloseGlobalSearch">✕</button>
+      </div>
+      <input class="glass-input" id="globalSearchInput" placeholder="Search any word across saved history & batch…" />
+      <div id="globalSearchResults" style="display:flex;flex-direction:column;gap:8px;max-height:340px;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+  <!-- Smart Auto-Summary Modal -->
+  <div class="modal-backdrop" id="summaryModal">
+    <div class="modal-card glass" style="width:min(580px,96vw);">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;font-size:16px;color:var(--c-emerald);">🧠 Smart Summary &amp; Key Points</h2>
+        <button class="btn btn-icon btn-sm" id="btnCloseSummary">✕</button>
+      </div>
+      <div id="summaryBody" class="compare-body" style="max-height:360px;"></div>
+      <div class="dock-group">
+        <button class="btn btn-sm btn-primary" id="btnCopySummary">⧉ Copy Summary</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Local Wi-Fi Sync Modal -->
+  <div class="modal-backdrop" id="wifiSyncModal">
+    <div class="modal-card glass" style="width:min(560px,96vw);">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;font-size:16px;color:var(--c-cyan);">📱 Local Wi-Fi Sync (Phone → PC)</h2>
+        <button class="btn btn-icon btn-sm" id="btnCloseWifiSync">✕</button>
+      </div>
+      <div id="wifiSyncUrl" style="font-size:12.5px;color:var(--text-2);line-height:1.5;">Checking LAN address…</div>
+      <div class="dock-group">
+        <button class="btn btn-sm btn-primary" id="btnCopyLanUrl">⧉ Copy LAN URL</button>
+        <button class="btn btn-sm" id="btnRefreshInbox">↻ Refresh Inbox</button>
+        <button class="btn btn-sm btn-danger" id="btnClearInbox">Clear Inbox</button>
+      </div>
+      <div id="wifiInboxList" style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto;"></div>
     </div>
   </div>
 
@@ -1095,6 +1250,7 @@ onmessage = async ev => {
 };
   </script>
 
+  <script src="smart.js?v=live"></script>
   <script src="app.js?v=20261231b"></script>
 </body>
 </html>

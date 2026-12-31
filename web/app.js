@@ -40,7 +40,7 @@ const DEFAULT_SETTINGS = {
   langMode: "auto",
   autoHiScript: "hi",
   beam: 4,
-  threads: Math.min(4, navigator.hardwareConcurrency || 2),
+  threads: Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 4) / 2))),
   lowCpu: false,
   relaxed: true,
   tinypar: true,
@@ -473,8 +473,8 @@ function syncSettingsUI() {
   });
   $("setBeam").value = String(settings.beam);
   updateBeamQuickPill();
-  const maxThreads = Math.min(8, navigator.hardwareConcurrency || 4);
-  $("setThreads").max = String(Math.max(1, maxThreads));
+  const maxThreads = Math.max(1, Math.min(32, navigator.hardwareConcurrency || 4));
+  $("setThreads").max = String(maxThreads);
   $("setThreads").value = String(Math.min(settings.threads, maxThreads));
   $("valThreads").textContent = $("setThreads").value;
   $("setLowCpu").checked = !!settings.lowCpu;
@@ -526,10 +526,35 @@ function syncSettingsUI() {
   $("setOrbs").checked = !!settings.orbs;
 
   const coi = self.crossOriginIsolated && typeof SharedArrayBuffer === "function";
-  $("coiHint").textContent = coi ? `Multi-thread ready (max ${maxThreads} cores)` : "Single-thread only (no COOP/COEP)";
+  $("coiHint").textContent = coi ? `Multi-thread ready (1–${maxThreads} cores detected)` : "Single-thread only (no COOP/COEP)";
   applyAppearance();
   renderContextProfiles();
   renderDictionaryRules();
+  if (window.TinySmart) {
+    const sc = TinySmart.cfg;
+    $("smAutoDetect").checked = !!sc.autoDetect;
+    $("smVoiceCmd").checked = !!sc.voiceCmd;
+    $("smAutoSummary").checked = !!sc.autoSummary;
+    $("smSilenceCut").checked = !!sc.silenceCut;
+    $("smAutoName").checked = !!sc.autoName;
+    $("smNumFormat").checked = !!sc.numFormat;
+    $("smBilingualSrt").checked = !!sc.bilingualSrt;
+    $("smOllama").checked = !!sc.ollama;
+    $("smWifiSync").checked = !!sc.wifiSync;
+    $("smBannedWords").value = sc.bannedWords || "";
+  }
+}
+
+function updateScriptHeatmap() {
+  const wrap = $("scriptHeatmapWrap"), bar = $("scriptHeatmapBar");
+  if (!wrap || !bar || !window.TinySmart) return;
+  const txt = fullPlainText();
+  if (!txt || txt.trim().length < 15) { wrap.hidden = true; return; }
+  const bins = TinySmart.computeScriptHeatmap(txt, 24);
+  if (!bins.length) { wrap.hidden = true; return; }
+  const col = { hi: "#34d399", en: "#38bdf8", mix: "#fbbf24", idle: "rgba(148,163,184,0.2)" };
+  bar.innerHTML = bins.map(b => `<span style="background:${col[b.type]};" title="${b.type.toUpperCase()}: ${esc(b.snippet)}"></span>`).join("");
+  wrap.hidden = false;
 }
 
 // -------------------- Fetch & Gunzip --------------------
@@ -759,6 +784,13 @@ function onWorkerMessage(ev) {
         const rawTxt = wordsToText(paras.flat());
         const fixedTxt = applyDictionaryRules(rawTxt);
         if (fixedTxt !== rawTxt) { editedText = fixedTxt; renderTranscript(); }
+      }
+      if (window.TinySmart) {
+        let smartTxt = editedText !== null ? editedText : wordsToText(paras.flat());
+        const origTxt = smartTxt;
+        if (TinySmart.cfg.voiceCmd) smartTxt = TinySmart.applyVoiceCommands(smartTxt);
+        if (TinySmart.cfg.numFormat) smartTxt = TinySmart.formatNumbersUrls(smartTxt);
+        if (smartTxt !== origTxt) { editedText = smartTxt; renderTranscript(); }
       }
       const wordCount = paras.flat().filter(w => w.text !== "\n" && w.text !== "\n\n").length;
       const sparseNote = (m.durationSec > 30 && wordCount < 15)
@@ -1529,6 +1561,10 @@ async function processSingleBatchItem(it) {
     });
     it.status = "done"; it.progress = 1; it.lang = done.lang; it.rtf = done.rtf; it.elapsedSec = done.elapsedSec; it.durationSec = done.durationSec;
     it.text = applyDictionaryRules(wordsToText(it.words));
+    if (window.TinySmart) {
+      if (TinySmart.cfg.voiceCmd) it.text = TinySmart.applyVoiceCommands(it.text);
+      if (TinySmart.cfg.numFormat) it.text = TinySmart.formatNumbersUrls(it.text);
+    }
     saveBatchSession();
   } catch (err) {
     it.status = "error"; it.error = err.message;
@@ -1948,7 +1984,8 @@ window._editSeg = si => {
 
 function updateExportButtons() {
   const has = fullPlainText().trim().length > 0;
-  ["btnCopy", "btnSaveHistory", "btnExpTxt", "btnExpSrt", "btnExpVtt", "btnExpLrc", "btnExpMd", "btnExpJson", "btnBurnVideo"].forEach(id => $(id).disabled = !has);
+  ["btnCopy", "btnSaveHistory", "btnExpTxt", "btnExpSrt", "btnExpDualSrt", "btnExpVtt", "btnExpLrc", "btnExpMd", "btnExpJson", "btnBurnVideo"].forEach(id => $(id).disabled = !has);
+  updateScriptHeatmap();
 }
 
 function removeLoadedMedia() {
@@ -2106,11 +2143,17 @@ window._delHistory = idx => { const items = loadHistory(); items.splice(idx, 1);
 
 function baseName(n) { return String(n || "tinyasr").replace(/\.[^.]+$/, ""); }
 function downloadBlob(blob, filename) { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1500); }
-function timestampName(ext) { return `tinyasr-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}.${ext}`; }
+function timestampName(ext) {
+  if (window.TinySmart && TinySmart.cfg.autoName) {
+    const t = fullPlainText();
+    if (t && t.trim().length >= 4) return TinySmart.suggestFilename(t, ext);
+  }
+  return `tinyasr-${new Date().toISOString().slice(0, 19).replace(/[T:]/g, "-")}.${ext}`;
+}
 function switchView(v) { document.querySelectorAll("[data-view]").forEach(b => b.classList.toggle("active", b.dataset.view === v)); $("viewStudio").classList.toggle("active", v === "studio"); $("viewBatch").classList.toggle("active", v === "batch"); }
 function syncViewBtns() { document.querySelectorAll("[data-tview]").forEach(b => b.classList.toggle("active", b.dataset.tview === transcriptView)); }
 function openDrawer(d, b) { closeDrawers(); $(d).classList.add("open"); $(b).classList.add("open"); }
-function closeDrawers() { ["settingsDrawer", "historyDrawer"].forEach(id => $(id).classList.remove("open")); ["settingsBackdrop", "historyBackdrop"].forEach(id => $(id).classList.remove("open")); $("shortcutsModal").classList.remove("open"); $("statsModal").classList.remove("open"); $("compareModal").classList.remove("open"); $("teleprompterOverlay").hidden = true; }
+function closeDrawers() { ["settingsDrawer", "historyDrawer"].forEach(id => $(id).classList.remove("open")); ["settingsBackdrop", "historyBackdrop"].forEach(id => $(id).classList.remove("open")); $("shortcutsModal").classList.remove("open"); $("statsModal").classList.remove("open"); $("compareModal").classList.remove("open"); $("summaryModal").classList.remove("open"); $("wifiSyncModal").classList.remove("open"); $("chaptersModal").classList.remove("open"); $("quoteCardModal").classList.remove("open"); $("globalSearchModal").classList.remove("open"); $("teleprompterOverlay").hidden = true; }
 
 // -------------------- Event Binding --------------------
 function bindEvents() {
@@ -2326,6 +2369,205 @@ function bindEvents() {
     if (fixed !== cur) { pushUndoSnapshot(cur); editedText = fixed; transcriptView = "edit"; syncViewBtns(); renderTranscript(); toast("Dictionary applied!"); }
     else toast("No matches found");
   });
+
+  // 🧠 SMART Features Bindings (Isolated module web/smart.js)
+  if (window.TinySmart) {
+    [["smAutoDetect","autoDetect"],["smVoiceCmd","voiceCmd"],["smAutoSummary","autoSummary"],
+     ["smSilenceCut","silenceCut"],["smAutoName","autoName"],["smNumFormat","numFormat"],
+     ["smBilingualSrt","bilingualSrt"],["smOllama","ollama"],["smWifiSync","wifiSync"]].forEach(([id, key]) => {
+      $(id).addEventListener("change", e => { TinySmart.setFlag(key, e.target.checked); toast(`SMART: ${key} ${e.target.checked ? "ON" : "OFF"}`); });
+    });
+    $("btnRunBench").addEventListener("click", () => {
+      const r = TinySmart.runBenchmark();
+      settings.threads = r.threads; settings.beam = r.beam; settings.lowCpu = r.lowCpu;
+      saveSettings(); syncSettingsUI();
+      $("smartBenchNote").textContent = `${r.tier} (${r.ms}ms · ${r.cores}C) → Applied ${r.threads}T · B${r.beam}`;
+      toast(`Benchmark: ${r.tier} → ${r.threads}T · B${r.beam}`);
+    });
+    $("btnSmartFormat").addEventListener("click", () => {
+      const cur = fullPlainText(); pushUndoSnapshot(cur);
+      editedText = TinySmart.formatNumbersUrls(cur); transcriptView = "edit"; syncViewBtns(); renderTranscript();
+      toast("Numbers, times & URLs formatted!");
+    });
+    $("btnVoiceCmdApply").addEventListener("click", () => {
+      const cur = fullPlainText(); pushUndoSnapshot(cur);
+      editedText = TinySmart.applyVoiceCommands(cur); transcriptView = "edit"; syncViewBtns(); renderTranscript();
+      toast("Voice commands applied!");
+    });
+    $("btnSilenceCut").addEventListener("click", async () => {
+      if (!lastFileObj || !serverInfo?.ffmpeg) { toast("Upload an audio/video file first (FFmpeg required)"); return; }
+      setBusy(true); setProgress(true, "Cutting silences via local FFmpeg…", 0.4);
+      try {
+        const blob = await TinySmart.silenceCut(lastFileObj);
+        downloadBlob(blob, baseName(lastFileObj.name) + "-nosilence.wav");
+        toast("Jump-cut audio downloaded!");
+      } catch (err) { toast("Silence cut error: " + err.message, 4000); }
+      finally { setProgress(false); setBusy(false); }
+    });
+    let lastSummaryText = "";
+    $("btnSmartSummary").addEventListener("click", () => {
+      const s = TinySmart.extractSummary(fullPlainText());
+      lastSummaryText = s.raw;
+      $("summaryBody").textContent = s.raw;
+      $("summaryModal").classList.add("open");
+    });
+    $("btnCloseSummary").addEventListener("click", () => $("summaryModal").classList.remove("open"));
+    $("btnCopySummary").addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(lastSummaryText); toast("Summary copied!"); } catch {}
+    });
+    $("btnCheckOllama").addEventListener("click", async () => {
+      const d = await TinySmart.checkOllama();
+      const sel = $("smOllamaModel");
+      if (!d.running) { sel.innerHTML = `<option value="">Ollama not running</option>`; toast("Ollama not running on 127.0.0.1:11434 (optional)"); return; }
+      sel.innerHTML = d.models.map(m => `<option value="${esc(m)}" ${m === TinySmart.cfg.ollamaModel ? "selected" : ""}>${esc(m)}</option>`).join("");
+      if (d.models.length && !TinySmart.cfg.ollamaModel) TinySmart.setFlag("ollamaModel", d.models[0]);
+      toast(`Found ${d.models.length} local Ollama model(s)!`);
+    });
+    $("smOllamaModel").addEventListener("change", e => TinySmart.setFlag("ollamaModel", e.target.value));
+    $("btnOllamaProof").addEventListener("click", async () => {
+      const cur = fullPlainText();
+      if (!cur.trim()) { toast("No transcript to proofread"); return; }
+      let model = TinySmart.cfg.ollamaModel;
+      if (!model) {
+        const d = await TinySmart.checkOllama();
+        if (!d.running || !d.models.length) { toast("Ollama not running locally (optional PC AI)", 3500); return; }
+        model = d.models[0]; TinySmart.setFlag("ollamaModel", model);
+      }
+      setBusy(true); setProgress(true, `AI Proofreading via local Ollama (${model})…`, 0.5);
+      try {
+        const fixed = await TinySmart.proofreadOllama(cur, model);
+        if (fixed) { pushUndoSnapshot(cur); editedText = fixed; transcriptView = "edit"; syncViewBtns(); renderTranscript(); toast("AI Proofread complete!"); }
+      } catch (err) { toast(err.message, 4000); }
+      finally { setProgress(false); setBusy(false); }
+    });
+    let lastLanUrl = "";
+    async function refreshWifiSyncModal() {
+      const info = await TinySmart.getLanInfo();
+      lastLanUrl = info.lanUrl;
+      $("wifiSyncUrl").innerHTML = info.lanEnabled
+        ? `PC LAN URL: <strong><code>${esc(info.lanUrl)}</code></strong><br/><small>Enter this URL in Android TinyASR Settings → Send to PC (same Wi-Fi).</small>`
+        : `Server is currently <code>localhost-only</code> (secure).<br/>To accept phone sync on Wi-Fi, run: <code>tools\\python\\python.exe server.py --lan</code><br/><small>Your Wi-Fi IP would be: <code>${esc(info.lanUrl)}</code></small>`;
+      const inbox = await TinySmart.getSyncInbox();
+      const box = $("wifiInboxList");
+      window._syncCache = inbox.items || [];
+      if (!window._syncCache.length) { box.innerHTML = `<div style="font-size:12px;color:var(--text-3);">No transcripts received from phone yet.</div>`; return; }
+      box.innerHTML = window._syncCache.map((it, idx) => `<div class="compare-col"><div class="compare-head">${esc(it.title)} · ${esc(it.time)} ${it.lang ? `(${esc(it.lang)})` : ""}</div><div class="compare-body" style="max-height:110px;">${esc(it.text)}</div><button class="btn btn-sm" onclick="window._loadSyncItem(${idx})">Open in Studio</button></div>`).join("");
+    }
+    window._loadSyncItem = idx => {
+      const it = (window._syncCache || [])[idx]; if (!it) return;
+      clearTranscript(false); editedText = it.text; transcriptView = "edit"; syncViewBtns(); renderTranscript();
+      $("wifiSyncModal").classList.remove("open"); toast("Loaded from phone!");
+    };
+    $("btnWifiSync").addEventListener("click", () => { $("wifiSyncModal").classList.add("open"); refreshWifiSyncModal(); });
+    $("btnCloseWifiSync").addEventListener("click", () => $("wifiSyncModal").classList.remove("open"));
+    $("btnRefreshInbox").addEventListener("click", refreshWifiSyncModal);
+    $("btnCopyLanUrl").addEventListener("click", async () => { if (lastLanUrl) { try { await navigator.clipboard.writeText(lastLanUrl); toast("LAN URL copied!"); } catch {} } });
+    $("btnClearInbox").addEventListener("click", async () => { await TinySmart.clearSyncInbox(); refreshWifiSyncModal(); toast("Inbox cleared"); });
+
+    // #11–#20 Smart Feature Handlers
+    let lastChaptersText = "";
+    $("btnChapters").addEventListener("click", () => {
+      const ch = TinySmart.generateChapters(paras.flat(), fmtSrtTime);
+      const tags = TinySmart.generateHashtags(fullPlainText());
+      lastChaptersText = `YouTube Chapters:\n${ch}\n\nHashtags / Tags:\n${tags}`;
+      $("chaptersBody").textContent = lastChaptersText;
+      $("chaptersModal").classList.add("open");
+    });
+    $("btnCloseChapters").addEventListener("click", () => $("chaptersModal").classList.remove("open"));
+    $("btnCopyChapters").addEventListener("click", async () => { try { await navigator.clipboard.writeText(lastChaptersText); toast("Chapters & Hashtags copied!"); } catch {} });
+
+    $("btnSpeakerTurns").addEventListener("click", () => {
+      const ws = paras.flat();
+      if (!ws.length) { toast("No timestamped words yet"); return; }
+      const cur = fullPlainText(); pushUndoSnapshot(cur);
+      editedText = TinySmart.formatSpeakerTurns(ws); transcriptView = "edit"; syncViewBtns(); renderTranscript();
+      toast("Formatted as Speaker A / B!");
+    });
+    $("btnReadAloud").addEventListener("click", () => {
+      if (TinySmart.speaking) { TinySmart.stopSpeak(); $("btnReadAloud").textContent = "🔊 Read"; return; }
+      const txt = fullPlainText();
+      if (!txt.trim()) { toast("Nothing to read"); return; }
+      const ok = TinySmart.speakText(txt, /[\u0900-\u097F]/.test(txt) ? "hi-IN" : "en-IN", () => { $("btnReadAloud").textContent = "🔊 Read"; });
+      if (ok) $("btnReadAloud").textContent = "■ Stop";
+      else toast("Browser TTS unavailable");
+    });
+    $("btnRedactPii").addEventListener("click", () => {
+      const cur = fullPlainText(); pushUndoSnapshot(cur);
+      editedText = TinySmart.redactPII(cur); transcriptView = "edit"; syncViewBtns(); renderTranscript();
+      toast("Sensitive phones/emails/OTPs redacted!");
+    });
+    $("btnMaskAbuse").addEventListener("click", () => {
+      const cur = fullPlainText(); pushUndoSnapshot(cur);
+      editedText = TinySmart.maskProfanity(cur, TinySmart.cfg.bannedWords || "", "***");
+      transcriptView = "edit"; syncViewBtns(); renderTranscript();
+      toast("YouTube-safe masking applied!");
+    });
+    $("smBannedWords").addEventListener("input", e => TinySmart.setFlag("bannedWords", e.target.value));
+
+    let lastQuoteUrl = "";
+    $("btnQuoteCard").addEventListener("click", () => {
+      const sel = window.getSelection()?.toString()?.trim();
+      const txt = sel || fullPlainText().slice(0, 260);
+      if (!txt) { toast("No transcript text for poster"); return; }
+      lastQuoteUrl = TinySmart.renderQuoteCardDataUrl(txt);
+      $("quoteCardPreview").src = lastQuoteUrl;
+      $("quoteCardModal").classList.add("open");
+    });
+    $("btnCloseQuoteCard").addEventListener("click", () => $("quoteCardModal").classList.remove("open"));
+    $("btnDownloadQuoteCard").addEventListener("click", () => {
+      if (!lastQuoteUrl) return;
+      const a = document.createElement("a"); a.href = lastQuoteUrl; a.download = timestampName("png"); a.click();
+      toast("Quote poster .PNG downloaded!");
+    });
+
+    function runGlobalSearch(q) {
+      const box = $("globalSearchResults");
+      const term = (q || "").trim().toLowerCase();
+      const hits = [];
+      for (const it of batchItems) {
+        if (!it.text) continue;
+        if (!term || it.text.toLowerCase().includes(term) || (it.label || it.file?.name || "").toLowerCase().includes(term)) {
+          hits.push({ src: "Batch", title: it.label || it.file?.name || "Batch", text: it.text, batchId: it.id });
+        }
+      }
+      loadHistory().forEach((h, i) => {
+        const t = typeof h === "string" ? h : (h.text || "");
+        if (!term || t.toLowerCase().includes(term)) hits.push({ src: "History", title: `Saved #${i + 1}`, text: t, histIdx: i });
+      });
+      if (!hits.length) { box.innerHTML = `<div style="font-size:12px;color:var(--text-3);">No matching transcripts found.</div>`; return; }
+      box.innerHTML = hits.slice(0, 30).map(h => `<div class="compare-col"><div class="compare-head">[${h.src}] ${esc(h.title)}</div><div class="compare-body" style="max-height:80px;">${esc(h.text.slice(0, 220))}</div><button class="btn btn-sm" onclick="${h.batchId ? `window._openBatchItem('${h.batchId}');document.getElementById('globalSearchModal').classList.remove('open');` : `window._loadHistory(${h.histIdx});document.getElementById('globalSearchModal').classList.remove('open');`}">Open</button></div>`).join("");
+    }
+    $("btnGlobalSearch").addEventListener("click", () => { $("globalSearchModal").classList.add("open"); runGlobalSearch($("globalSearchInput").value); });
+    $("btnCloseGlobalSearch").addEventListener("click", () => $("globalSearchModal").classList.remove("open"));
+    $("globalSearchInput").addEventListener("input", e => runGlobalSearch(e.target.value));
+
+    // #18 Auto-Backup & Restore ALL Settings (.JSON)
+    $("btnBackupSettings").addEventListener("click", () => {
+      const bundle = {
+        app: "TinyASR Studio",
+        ts: new Date().toISOString(),
+        settings,
+        smart: TinySmart.cfg,
+        dictionary: loadDictionary(),
+        profiles: loadProfiles(),
+        bookmarks,
+      };
+      downloadBlob(new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" }), "tinyasr-settings-backup.json");
+      toast("Full settings backup downloaded!");
+    });
+    $("restoreSettingsInput").addEventListener("change", async e => {
+      const f = e.target.files?.[0]; e.target.value = ""; if (!f) return;
+      try {
+        const b = JSON.parse(await f.text());
+        if (b.settings) { settings = { ...DEFAULT_SETTINGS, ...b.settings }; saveSettings(); }
+        if (b.smart) Object.entries(b.smart).forEach(([k, v]) => TinySmart.setFlag(k, v));
+        if (Array.isArray(b.dictionary)) saveDictionary(b.dictionary);
+        if (Array.isArray(b.profiles)) saveProfiles(b.profiles);
+        if (Array.isArray(b.bookmarks)) { bookmarks = b.bookmarks; renderBookmarksStrip(); }
+        syncSettingsUI(); toast("All settings restored!");
+      } catch (err) { toast("Restore failed: " + err.message); }
+    });
+  }
   $("btnRmFillers").addEventListener("click", removeFillers);
   $("btnFixPunct").addEventListener("click", fixPunctuationSpacing);
   $("btnSwapDanda").addEventListener("click", swapDandaPeriod);
@@ -2380,7 +2622,18 @@ function bindEvents() {
   });
   $("btnBurnVideo").addEventListener("click", burnSubtitlesToMp4);
   $("btnExpTxt").addEventListener("click", () => downloadBlob(new Blob([fullPlainText(romanizeMode)], { type: "text/plain;charset=utf-8" }), timestampName("txt")));
-  $("btnExpSrt").addEventListener("click", () => downloadBlob(new Blob([wordsToSrt(paras.flat())], { type: "text/plain;charset=utf-8" }), timestampName("srt")));
+  $("btnExpSrt").addEventListener("click", () => {
+    const srt = (window.TinySmart && TinySmart.cfg.bilingualSrt)
+      ? TinySmart.buildBilingualSrt(paras.flat(), devanagariToRoman, buildSegments, fmtSrtTime)
+      : wordsToSrt(paras.flat());
+    downloadBlob(new Blob([srt], { type: "text/plain;charset=utf-8" }), timestampName("srt"));
+  });
+  $("btnExpDualSrt").addEventListener("click", () => {
+    if (!window.TinySmart) return;
+    const srt = TinySmart.buildBilingualSrt(paras.flat(), devanagariToRoman, buildSegments, fmtSrtTime);
+    downloadBlob(new Blob([srt], { type: "text/plain;charset=utf-8" }), timestampName("bilingual.srt"));
+    toast("Dual-line bilingual .SRT downloaded!");
+  });
   $("btnExpVtt").addEventListener("click", () => downloadBlob(new Blob([wordsToVtt(paras.flat())], { type: "text/vtt;charset=utf-8" }), timestampName("vtt")));
   $("btnExpLrc").addEventListener("click", () => downloadBlob(new Blob([wordsToLrc(paras.flat())], { type: "text/plain;charset=utf-8" }), timestampName("lrc")));
   $("btnExpMd").addEventListener("click", () => downloadBlob(new Blob([buildMarkdown()], { type: "text/markdown;charset=utf-8" }), timestampName("md")));
@@ -2391,6 +2644,14 @@ function bindEvents() {
 
   // Batch Controls
   $("batchFileInput").addEventListener("change", () => { if ($("batchFileInput").files.length) addBatchFiles([...$("batchFileInput").files]); $("batchFileInput").value = ""; });
+  $("batchFolderInput").addEventListener("change", () => {
+    const mediaRe = /\.(mp3|wav|m4a|ogg|opus|flac|aac|wma|amr|webm|mp4|mkv|mov|avi|3gp)$/i;
+    const files = [...$("batchFolderInput").files].filter(f => f.type.startsWith("audio/") || f.type.startsWith("video/") || mediaRe.test(f.name));
+    $("batchFolderInput").value = "";
+    if (!files.length) { toast("No audio/video files found in folder"); return; }
+    addBatchFiles(files);
+    toast(`Added ${files.length} audio/video file(s) from folder!`);
+  });
   $("btnBatchStart").addEventListener("click", () => runBatchQueue(null));
   $("btnBackToBatch")?.addEventListener("click", () => switchView("batch"));
   $("btnDismissBatchReturn")?.addEventListener("click", () => { openedBatchId = null; updateBatchReturnBanner(); });
@@ -2426,7 +2687,7 @@ function bindEvents() {
 
   // Settings Inputs
   $("btnRetryMt").addEventListener("click", () => {
-    settings.threads = Math.min(4, navigator.hardwareConcurrency || 4);
+    settings.threads = Math.max(1, Math.min(navigator.hardwareConcurrency || 4, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2))));
     saveSettings(); syncSettingsUI(); bootEngine(); toast("Retrying multi-threaded WASM engine…");
   });
   $("setBeam").addEventListener("change", e => { settings.beam = Number(e.target.value); saveSettings(); updateBeamQuickPill(); });
@@ -2622,8 +2883,8 @@ function startLiveWatcher() {
         _liveVer.css = v.css;
         toast("Style updated live ✨");
       }
-      // JS/HTML update: auto-reload cleanly when idle (never interrupts recording, transcription or batch!)
-      if (v.js !== _liveVer.js || v.html !== _liveVer.html) {
+      // JS/HTML/SMART update: auto-reload cleanly when idle (never interrupts recording, transcription or batch!)
+      if (v.js !== _liveVer.js || v.html !== _liveVer.html || v.smart !== _liveVer.smart) {
         const busy = (typeof recording !== "undefined" && recording)
           || (typeof batchRunning !== "undefined" && batchRunning)
           || (typeof busyFlag !== "undefined" && busyFlag);
@@ -2649,6 +2910,12 @@ async function init() {
   refreshMicDevices();
   checkDraftOnBoot();
   checkBatchSessionRestore();
+  if (window.TinySmart && TinySmart.cfg.autoDetect) {
+    const r = TinySmart.runBenchmark();
+    settings.threads = r.threads; settings.beam = r.beam; settings.lowCpu = r.lowCpu;
+    saveSettings(); syncSettingsUI();
+    $("smartBenchNote").textContent = `${r.tier} (${r.ms}ms · ${r.cores}C) → Auto ${r.threads}T · B${r.beam}`;
+  }
   startLiveWatcher();
   try {
     const r = await fetch("/api/info", { cache: "no-store" });
