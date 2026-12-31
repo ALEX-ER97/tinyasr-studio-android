@@ -165,6 +165,16 @@
         <div class="status-msg" id="statusMsg">Initializing TinyASR WebAssembly engine…</div>
         <div class="lid-bars" id="lidBars" hidden></div>
       </div>
+
+      <!-- 📊 Live Telemetry Strip (RAM, Elapsed/ETA/Breakdown, Speed, WPM, Mic CLIP, VAD, Config) -->
+      <div class="telemetry-strip" id="telemetryStrip">
+        <span class="tel-pill" id="telVad" title="Voice Activity Status"><i class="vad-dot" id="telVadDot"></i><span id="telVadText">Idle</span></span>
+        <span class="tel-pill" id="telRam" title="Estimated Tab RAM (Chrome/Edge JS Heap + Loaded Model Packs; full OS tab RAM is hidden by browsers for privacy)">RAM —</span>
+        <span class="tel-pill" id="telTime" title="Live Elapsed Time, ETA & Decode/ASR Breakdown">Time —</span>
+        <span class="tel-pill" id="telWpm" title="Live Word Count & Speaking Speed (WPM)">0w · — WPM</span>
+        <span class="tel-pill" id="telMic" title="Live Mic Peak Level & Clipping Indicator">Mic —</span>
+        <span class="tel-pill" id="telConfig" title="Active Engine Configuration">—</span>
+      </div>
     </section>
 
     <!-- STUDIO VIEW -->
@@ -384,6 +394,7 @@
         </div>
 
         <!-- Batch Search & Status Filters -->
+        <div class="batch-overall-pill" id="batchOverallBar" hidden>0 / 0 files · Total: 0.0s</div>
         <div class="batch-filter-bar">
           <div class="search-box" style="flex:1;min-width:180px;">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -488,6 +499,10 @@
         <div class="setting-row">
           <div class="setting-label"><span>Audio Boost / Denoise (FFmpeg)</span><small>highpass 80Hz + afftdn denoise + loudnorm (best for noisy calls!)</small></div>
           <label class="toggle"><input type="checkbox" id="setCleanAudio" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Show Live Indicators Strip</span><small>RAM, Elapsed/ETA, Breakdown, WPM, Mic CLIP, VAD dot</small></div>
+          <label class="toggle"><input type="checkbox" id="setShowTelemetry" checked /><span class="toggle-track"></span></label>
         </div>
         <div class="setting-row">
           <div class="setting-label"><span>Auto-preload HI &amp; EN on Start</span><small>Instant switching with zero wait</small></div>

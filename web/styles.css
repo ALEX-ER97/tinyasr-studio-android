@@ -946,6 +946,29 @@ body {
   background: var(--glass-pill-bg); border: 1.2px solid var(--glass-border);
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
 }
+.telemetry-strip {
+  display: flex; align-items: center; gap: 6px; flex-wrap: wrap;
+  margin-top: 6px; padding-top: 6px;
+  border-top: 1px solid var(--glass-border);
+}
+.tel-pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 9px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 700; font-family: var(--font-mono);
+  background: var(--c-input-bg); border: 1px solid var(--glass-border);
+  color: var(--text-2); white-space: nowrap;
+}
+.tel-pill.warn { color: var(--c-amber); border-color: var(--c-amber); }
+.tel-pill.crit { color: var(--c-rose); border-color: var(--c-rose); }
+.tel-pill.ok { color: var(--c-emerald); border-color: var(--c-emerald); }
+.vad-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #94a3b8; }
+.vad-dot.speak { background: #34d399; box-shadow: 0 0 8px #34d399; }
+.vad-dot.pause { background: #fbbf24; }
+.batch-overall-pill {
+  font-size: 12px; font-weight: 700; font-family: var(--font-mono);
+  color: var(--c-cyan); margin-bottom: 8px; padding: 5px 10px;
+  border-radius: 10px; background: var(--c-input-bg); border: 1px solid var(--glass-border);
+}
 .heatmap-wrap { display: flex; align-items: center; gap: 10px; margin-bottom: 6px; }
 .heatmap-bar { flex: 1; height: 7px; border-radius: 999px; overflow: hidden; display: flex; background: var(--c-input-bg); border: 1px solid var(--glass-border); }
 .heatmap-bar span { height: 100%; display: block; flex: 1; }

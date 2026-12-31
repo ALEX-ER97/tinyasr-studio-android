@@ -1,6 +1,7 @@
 package com.tinyasr.studio
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ClipData
@@ -13,8 +14,11 @@ import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Debug
+import android.os.PowerManager
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.speech.tts.TextToSpeech
@@ -46,6 +50,7 @@ private data class BatchEntry(
     var progress: Float = 0f,
     var detectedLang: String = "",
     var speedRtf: Double? = null,
+    var elapsedSec: Double = 0.0,
     var words: List<WordToken> = emptyList(),
     var text: String = "",
     var error: String? = null,
@@ -100,6 +105,20 @@ class MainActivity : ComponentActivity() {
     private var smWifiSync = mutableStateOf(false)
     private var smPcUrl = mutableStateOf("")
     private var smBannedWords = mutableStateOf("")
+    private var showTelemetry = mutableStateOf(true)
+    private var telRamText = mutableStateOf("RAM —")
+    private var telTimeText = mutableStateOf("Time —")
+    private var telWpmText = mutableStateOf("0w · — WPM")
+    private var telMicText = mutableStateOf("Mic Idle")
+    private var telMicState = mutableStateOf("idle") // idle | ok | warn | crit
+    private var telVadState = mutableStateOf("idle") // idle | speak | silence | pause
+    private var telBattText = mutableStateOf("")
+    private var telCacheText = mutableStateOf("")
+    private var lastDecodeSec = 0.0
+    private var recStartMsForWpm = 0L
+    private var telTickCount = 0
+    private var lastWcTextLen = -1
+    private var lastWcCached = 0
     private var tts: TextToSpeech? = null
     private var isSpeaking = mutableStateOf(false)
     private var smartBenchNote = mutableStateOf("Tap Run Benchmark to auto-tune for your device")
@@ -314,6 +333,7 @@ class MainActivity : ComponentActivity() {
         smWifiSync.value = prefs.smWifiSync
         smPcUrl.value = prefs.smPcUrl
         smBannedWords.value = prefs.smBannedWords
+        showTelemetry.value = prefs.showTelemetry
         srtChars.value = prefs.srtChars
         copyFormat.value = prefs.copyFormat
         ctxTitle.value = prefs.ctxTitle
@@ -427,6 +447,15 @@ class MainActivity : ComponentActivity() {
                 smartBenchNote.value = "${r.tier} (${r.ms}ms · ${r.cores}C · %.1fGB) → Auto ${r.threads}T · B${r.beam}".format(r.ramGb)
             }
         }
+        // Lightweight 1.8s Live Telemetry Ticker (skips work when backgrounded — 0% idle battery!)
+        lifecycleScope.launch {
+            while (true) {
+                if (showTelemetry.value && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                    updateAndroidTelemetry()
+                }
+                delay(1800)
+            }
+        }
         // Optional 24h silent update check
         if (autoCheckUpdates.value && System.currentTimeMillis() - prefs.lastUpdateCheckMs > 24L * 3600_000L) {
             lifecycleScope.launch {
@@ -507,6 +536,16 @@ class MainActivity : ComponentActivity() {
                 onUpdateSmPcUrl = { smPcUrl.value = it; prefs.smPcUrl = it },
                 smBannedWords = smBannedWords.value,
                 onUpdateSmBannedWords = { smBannedWords.value = it; prefs.smBannedWords = it },
+                showTelemetry = showTelemetry.value,
+                onToggleShowTelemetry = { showTelemetry.value = it; prefs.showTelemetry = it; if (it) updateAndroidTelemetry() },
+                telRamText = telRamText.value,
+                telTimeText = telTimeText.value,
+                telWpmText = telWpmText.value,
+                telMicText = telMicText.value,
+                telMicState = telMicState.value,
+                telVadState = telVadState.value,
+                telBattText = telBattText.value,
+                telCacheText = telCacheText.value,
                 isSpeaking = isSpeaking.value,
                 onToggleSpeak = { toggleReadAloud() },
                 onShareQuoteCard = { shareQuoteCardPoster() },
@@ -952,9 +991,54 @@ class MainActivity : ComponentActivity() {
         } catch (ex: Throwable) { toast("Restore error: ${ex.message}") }
     }
 
+    private fun updateAndroidTelemetry() {
+        try {
+            val rt = Runtime.getRuntime()
+            val jvmUsedMb = (rt.totalMemory() - rt.freeMemory()) / (1024L * 1024L)
+            val nativeMb = Debug.getNativeHeapAllocatedSize() / (1024L * 1024L)
+            val mi = ActivityManager.MemoryInfo()
+            (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(mi)
+            val freeGb = mi.availMem / (1024.0 * 1024.0 * 1024.0)
+            val totGb = mi.totalMem / (1024.0 * 1024.0 * 1024.0)
+            telRamText.value = "RAM ${jvmUsedMb + nativeMb}MB · %.1f/%.1fG".format(freeGb, totGb)
+
+            val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+            val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                when (pm.currentThermalStatus) {
+                    PowerManager.THERMAL_STATUS_MODERATE -> " WARM"
+                    PowerManager.THERMAL_STATUS_SEVERE, PowerManager.THERMAL_STATUS_CRITICAL, PowerManager.THERMAL_STATUS_EMERGENCY -> " HOT!"
+                    else -> ""
+                }
+            } else ""
+            telBattText.value = if (pct in 0..100) "🔋$pct%$thermal" else ""
+
+            // Disk cache size checked on Dispatchers.IO only every ~14s (zero Main-Thread jank!)
+            if (telTickCount++ % 8 == 0) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    val cacheMb = (cacheDir.listFiles()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L) / (1024.0 * 1024.0)
+                    val apkMb = cachedApksBytes.value / (1024.0 * 1024.0)
+                    withContext(Dispatchers.Main) { telCacheText.value = "Cache %.1fM · APK %.0fM".format(cacheMb, apkMb) }
+                }
+            }
+
+            // Cached word count (zero regex split when text length unchanged!)
+            val curLen = transcriptText.value.length
+            if (curLen != lastWcTextLen) {
+                lastWcTextLen = curLen
+                lastWcCached = if (curLen == 0) 0 else transcriptText.value.split(Regex("""\s+""")).count { it.isNotBlank() }
+            }
+            val dur = if (isRecording.value && recStartMsForWpm > 0L) (System.currentTimeMillis() - recStartMsForWpm) / 1000.0 else durationSec.value
+            val wpm = if (dur > 2.0) ((lastWcCached / dur) * 60.0).toInt() else 0
+            telWpmText.value = if (wpm > 0) "${lastWcCached}w · $wpm WPM" else "${lastWcCached}w"
+            if (!isRecording.value) { telMicText.value = "Mic Idle"; telMicState.value = "idle"; if (progress.value <= 0f) telVadState.value = "idle" }
+        } catch (_: Throwable) {}
+    }
+
     private fun syncBatchUi() {
         batchUi.clear()
-        batchUi.addAll(batchEntries.map { BatchItemUi(it.id, it.name, it.status, it.progress, it.langOverride, it.detectedLang, it.speedRtf, it.text, it.error, it.uri != null) })
+        batchUi.addAll(batchEntries.map { BatchItemUi(it.id, it.name, it.status, it.progress, it.langOverride, it.detectedLang, it.speedRtf, it.elapsedSec, it.text, it.error, it.uri != null) })
     }
 
     private fun runBatchQueue(onlyId: Int? = null) {
@@ -977,11 +1061,13 @@ class MainActivity : ComponentActivity() {
                     } else e.langOverride
                     e.detectedLang = chosen
                     val collected = mutableListOf<WordToken>()
+                    val bt0 = System.nanoTime()
                     val rtf = engine.transcribeFile(
                         pcm16k = pcm, lang = chosen, beam = beam.value,
                         onProgress = { p -> e.progress = p; runOnUiThread { syncBatchUi() } },
                         onWords = { collected.addAll(it) },
                     )
+                    e.elapsedSec = (System.nanoTime() - bt0) / 1e9
                     e.words = collected
                     val rawTxt = ExportHelper.wordsToText(collected)
                     var processed = if (dictionaryRules.isNotEmpty()) ExportHelper.applyDictionary(rawTxt, dictionaryRules) else rawTxt
@@ -1054,6 +1140,7 @@ class MainActivity : ComponentActivity() {
                 val localWave = MutableList(44) { 0.1f }
                 var lastWaveUiMs = 0L
                 val recStartMs = System.currentTimeMillis()
+                recStartMsForWpm = recStartMs
                 recorder.startRecording()
                 withContext(Dispatchers.Main) { status.value = "● Listening ($activeLang)…" }
 
@@ -1073,12 +1160,18 @@ class MainActivity : ComponentActivity() {
                         fChunk[i] = v
                         val av = abs(v); if (av > peak) peak = av
                     }
-                    if (isRecPaused.value) { continue }
+                    if (isRecPaused.value) {
+                        withContext(Dispatchers.Main) { telVadState.value = "pause" }
+                        continue
+                    }
                     // Optional Silence Auto-Pause
                     if (silencePause.value) {
                         if (peak < 0.008f) {
                             if (silenceStart == 0L) silenceStart = System.currentTimeMillis()
-                            if (System.currentTimeMillis() - silenceStart > 3000L) continue
+                            if (System.currentTimeMillis() - silenceStart > 3000L) {
+                                withContext(Dispatchers.Main) { telVadState.value = "pause" }
+                                continue
+                            }
                         } else {
                             silenceStart = 0L
                         }
@@ -1089,8 +1182,18 @@ class MainActivity : ComponentActivity() {
                     val nowMs = System.currentTimeMillis()
                     if (nowMs - lastWaveUiMs >= 80L) {
                         lastWaveUiMs = nowMs
+                        val db = if (peak > 1e-5f) (20.0 * kotlin.math.log10(peak.toDouble())) else -90.0
                         val wc = localWave.toList()
-                        withContext(Dispatchers.Main) { waveform.value = wc }
+                        withContext(Dispatchers.Main) {
+                            waveform.value = wc
+                            telMicText.value = when {
+                                db >= -1.5 -> "Mic %.0fdB CLIP!".format(db)
+                                db < -45.0 -> "Mic %.0fdB LOW".format(db)
+                                else -> "Mic %.0fdB".format(db)
+                            }
+                            telMicState.value = when { db >= -1.5 -> "crit"; db < -45.0 -> "warn"; else -> "ok" }
+                            telVadState.value = if (db > -45.0) "speak" else "silence"
+                        }
                     }
                 }
                 parseSessionEvents(engine.finishSession(session))
@@ -1181,14 +1284,16 @@ class MainActivity : ComponentActivity() {
         openedBatchId = null
         lifecycleScope.launch {
             try {
-                status.value = "Decoding audio…"; progress.value = 0.08f
+                status.value = "Decoding audio…"; progress.value = 0.08f; telVadState.value = "pause"
+                val dt0 = System.nanoTime()
                 val pcm = AudioHelper.decodeUriTo16kMono(this@MainActivity, uri)
+                lastDecodeSec = (System.nanoTime() - dt0) / 1e9
                 lastPcm = pcm; lastWavFile = null; hasWav.value = false; hasMedia.value = true
                 durationSec.value = pcm.size / 16000.0
                 waveform.value = AudioHelper.computeRmsPeaks(pcm, 44)
                 setupMediaPlayer(uri)
                 transcribePcm(pcm)
-            } catch (e: Throwable) { status.value = "Decode error: ${e.message}"; progress.value = 0f }
+            } catch (e: Throwable) { status.value = "Decode error: ${e.message}"; progress.value = 0f; telVadState.value = "idle" }
         }
     }
 
@@ -1196,6 +1301,7 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 words.clear(); transcriptText.value = ""; lidBadge.value = null
+                val audioSec = pcm.size / 16000.0
                 val chosenLang = if (langMode.value == "auto") {
                     status.value = "Detecting Hindi / English…"
                     val det = engine.detectLanguage(pcm)
@@ -1207,9 +1313,20 @@ class MainActivity : ComponentActivity() {
                     } else autoHiScript.value
                 } else langMode.value
                 status.value = "Transcribing ($chosenLang · ${threads.value}T · B${beam.value})…"
+                val t0 = System.nanoTime()
+                telVadState.value = "pause"
                 val rtf = engine.transcribeFile(
                     pcm16k = pcm, lang = chosenLang, beam = beam.value,
-                    onProgress = { p -> progress.value = p },
+                    onProgress = { p ->
+                        progress.value = p
+                        val el = (System.nanoTime() - t0) / 1e9
+                        val eta = if (p > 0.04f) el * (1f - p) / p else 0.0
+                        val liveRtf = if (el > 0.2) (audioSec * p) / el else 0.0
+                        runOnUiThread {
+                            if (liveRtf > 0) speedRtf.value = liveRtf
+                            telTimeText.value = "Elapsed %.1fs".format(el) + if (eta > 0.2) " · ETA ~%.0fs".format(eta) else ""
+                        }
+                    },
                     onWords = { newWs ->
                         runOnUiThread {
                             words.addAll(newWs)
@@ -1218,6 +1335,8 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                 )
+                val asrSec = (System.nanoTime() - t0) / 1e9
+                val totalSec = lastDecodeSec + asrSec
                 syncPackBadges()
                 if (dictionaryRules.isNotEmpty()) {
                     transcriptText.value = ExportHelper.applyDictionary(transcriptText.value, dictionaryRules)
@@ -1225,9 +1344,10 @@ class MainActivity : ComponentActivity() {
                 if (smVoiceCmd.value) transcriptText.value = SmartFeatures.applyVoiceCommands(transcriptText.value)
                 if (smNumFormat.value) transcriptText.value = SmartFeatures.formatNumbersUrls(transcriptText.value)
                 speedRtf.value = rtf
-                status.value = "Done ($chosenLang) · %.1f× RT".format(rtf)
-                progress.value = 0f
-            } catch (e: Throwable) { status.value = "Error: ${e.message}"; progress.value = 0f }
+                telTimeText.value = if (lastDecodeSec > 0.05) "Dec %.1fs · ASR %.1fs · Tot %.1fs".format(lastDecodeSec, asrSec, totalSec) else "Took %.1fs".format(asrSec)
+                status.value = "Done ($chosenLang) · %.1f× RT · %.1fs took".format(rtf, totalSec)
+                progress.value = 0f; telVadState.value = "idle"; lastDecodeSec = 0.0
+            } catch (e: Throwable) { status.value = "Error: ${e.message}"; progress.value = 0f; telVadState.value = "idle" }
         }
     }
 
@@ -1405,6 +1525,7 @@ class MainActivity : ComponentActivity() {
                 .put("smBilingualSrt", smBilingualSrt.value)
                 .put("smVoiceCmd", smVoiceCmd.value)
                 .put("smWifiSync", smWifiSync.value)
+                .put("showTelemetry", showTelemetry.value)
                 .put("smPcUrl", smPcUrl.value)
                 .put("dictionary", org.json.JSONArray().apply { dictionaryRules.forEach { put(org.json.JSONObject().put("from", it.from).put("to", it.to)) } })
                 .put("profiles", org.json.JSONArray().apply { profiles.forEach { put(org.json.JSONObject().put("name", it.name).put("title", it.title).put("desc", it.desc).put("caption", it.caption).put("score", it.score.toDouble())) } })
@@ -1435,6 +1556,7 @@ class MainActivity : ComponentActivity() {
             if (o.has("smBilingualSrt")) { smBilingualSrt.value = o.getBoolean("smBilingualSrt"); prefs.smBilingualSrt = smBilingualSrt.value }
             if (o.has("smVoiceCmd")) { smVoiceCmd.value = o.getBoolean("smVoiceCmd"); prefs.smVoiceCmd = smVoiceCmd.value }
             if (o.has("smWifiSync")) { smWifiSync.value = o.getBoolean("smWifiSync"); prefs.smWifiSync = smWifiSync.value }
+            if (o.has("showTelemetry")) { showTelemetry.value = o.getBoolean("showTelemetry"); prefs.showTelemetry = showTelemetry.value }
             if (o.has("smBannedWords")) { smBannedWords.value = o.getString("smBannedWords"); prefs.smBannedWords = smBannedWords.value }
             if (o.has("smPcUrl")) { smPcUrl.value = o.getString("smPcUrl"); prefs.smPcUrl = smPcUrl.value }
             o.optJSONArray("dictionary")?.let { arr ->

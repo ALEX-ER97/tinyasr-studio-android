@@ -46,6 +46,7 @@ const DEFAULT_SETTINGS = {
   tinypar: true,
   ffmpeg: true,
   cleanAudio: false,
+  showTelemetry: true,
   preload: false,
   srtChars: 42,
   srtDur: 5,
@@ -119,6 +120,13 @@ let romanizeMode = false;
 let lastSpeedRtf = null;
 let lastLangUsed = null;
 let lastDurationSec = 0;
+let lastDecodeSec = 0;
+let lastAsrSec = 0;
+let jobStartPerf = 0;
+let jobTimerId = null;
+let lastAudioSecForJob = 0;
+let lastMicDb = -99;
+let batchStartPerf = 0;
 let editedText = null;
 let editUndo = [];
 let editRedo = [];
@@ -422,6 +430,19 @@ function setBusy(b) {
   $("btnClear").disabled = !ready;
   $("btnRerun").disabled = !ready || b || !lastAudioPcm;
   $("btnBatchStart").disabled = !ready || batchRunning || !batchItems.some(it => it.status === "queued");
+  const ovBar = $("batchOverallBar");
+  if (ovBar) {
+    if (!batchItems.length) { ovBar.hidden = true; }
+    else {
+      const totDone = doneItems.length;
+      const totElapsed = doneItems.reduce((a, x) => a + (x.elapsedSec || 0), 0);
+      const avg = totDone ? totElapsed / totDone : 0;
+      const rem = batchItems.filter(x => x.status === "queued" || x.status === "running").length;
+      const eta = (batchRunning && avg > 0 && rem > 0) ? ` · ETA ~${Math.round(avg * rem)}s` : "";
+      ovBar.textContent = `${totDone} / ${batchItems.length} files · Total: ${totElapsed.toFixed(1)}s${eta}`;
+      ovBar.hidden = false;
+    }
+  }
 }
 
 function updatePackBadge() {
@@ -482,6 +503,8 @@ function syncSettingsUI() {
   $("setTinypar").checked = !!settings.tinypar;
   $("setFfmpeg").checked = !!settings.ffmpeg;
   $("setCleanAudio").checked = !!settings.cleanAudio;
+  $("setShowTelemetry").checked = settings.showTelemetry !== false;
+  $("telemetryStrip").hidden = settings.showTelemetry === false;
   $("setPreload").checked = !!settings.preload;
 
   $("setSrtChars").value = String(settings.srtChars);
@@ -751,6 +774,8 @@ function onWorkerMessage(ev) {
     }
     setBusy(false);
     setProgress(false);
+    stopJobTimer();
+    $("telTime").textContent = "Error";
     setStatus("Error: " + esc(m.text), "err", "Error");
     toast("Error: " + m.text.slice(0, 80), 4000);
   } else if (m.type === "events") {
@@ -765,8 +790,14 @@ function onWorkerMessage(ev) {
     }
   } else if (m.type === "progress") {
     if (m.jobId === "main") {
-      setProgress(true, `Transcribing (${LANG_LABEL[m.lang] || m.lang})…`, m.done);
-      setStatus(`Transcribing… ${Math.round(m.done * 100)}%`, "busy", "Working");
+      const d = m.done || 0;
+      const el = jobStartPerf ? (performance.now() - jobStartPerf) / 1000 : 0;
+      const eta = d > 0.04 ? el * (1 - d) / d : 0;
+      const liveRtf = (el > 0.2 && lastAudioSecForJob > 0) ? (lastAudioSecForJob * d) / el : 0;
+      if (liveRtf > 0) $("metricSpeed").textContent = `${liveRtf.toFixed(1)}× RT`;
+      if (el > 0) $("telTime").textContent = `Elapsed ${el.toFixed(1)}s` + (eta > 0.2 ? ` · ETA ~${eta.toFixed(0)}s` : "");
+      setProgress(true, `Transcribing (${LANG_LABEL[m.lang] || m.lang})…`, d);
+      setStatus(`Transcribing… ${Math.round(d * 100)}% · Elapsed ${el.toFixed(1)}s` + (eta > 0.2 ? ` · ETA ~${eta.toFixed(0)}s` : ""), "busy", "Working");
     } else if (batchResolvers[m.jobId]) {
       batchResolvers[m.jobId].onProgress?.(m.done, m.lang);
     }
@@ -776,6 +807,12 @@ function onWorkerMessage(ev) {
       lastSpeedRtf = speed;
       lastLangUsed = m.lang;
       lastDurationSec = m.durationSec || 0;
+      lastAsrSec = m.elapsedSec || 0;
+      stopJobTimer();
+      const totalTook = lastDecodeSec + lastAsrSec;
+      $("telTime").textContent = lastDecodeSec > 0.05
+        ? `Decode ${lastDecodeSec.toFixed(1)}s · ASR ${lastAsrSec.toFixed(1)}s · Total ${totalTook.toFixed(1)}s`
+        : `Took ${lastAsrSec.toFixed(1)}s`;
       $("metricSpeed").textContent = speed ? `${speed.toFixed(1)}× RT` : "—";
       $("metricEou").textContent = "Done";
       setProgress(false);
@@ -796,9 +833,10 @@ function onWorkerMessage(ev) {
       const sparseNote = (m.durationSec > 30 && wordCount < 15)
         ? ` (Note: only short speech found by VAD — try setting Language manually or check audio track.)`
         : "";
-      setStatus(`Done (${esc(LANG_LABEL[m.lang] || m.lang)}) — ${speed.toFixed(1)}× faster than real time (${m.elapsedSec.toFixed(2)}s for ${m.durationSec.toFixed(1)}s).${sparseNote}`, "ready", "Ready");
+      setStatus(`Done (${esc(LANG_LABEL[m.lang] || m.lang)}) — ${speed.toFixed(1)}× RT · took ${totalTook.toFixed(1)}s (${m.durationSec.toFixed(1)}s audio).${sparseNote}`, "ready", "Ready");
       updateExportButtons();
       scheduleDraftSave();
+      updateTelemetry();
     } else if (batchResolvers[m.jobId]) {
       batchResolvers[m.jobId].resolve(m);
       delete batchResolvers[m.jobId];
@@ -1262,6 +1300,7 @@ function stopMic() {
   if (r.rec) r.rec.done = true;
   closeMic(r);
   worker.postMessage({ type: "stop" });
+  updateTelemetry();
 
   const totalLen = recAudio.reduce((a, c) => a + c.length, 0);
   lastDurationSec = totalLen / 16000;
@@ -1359,6 +1398,8 @@ async function resolveLanguageForAudio(audio, overrideLang = null) {
 
 async function runPcmTranscription(pcm, labelName = "audio") {
   setBusy(true);
+  lastAudioSecForJob = pcm.length / 16000;
+  startJobTimer();
   setProgress(true, `Detecting language for ${labelName}…`, 0.08);
   const { packKey, langCode, detected } = await resolveLanguageForAudio(pcm);
   await ensurePack(packKey);
@@ -1382,9 +1423,12 @@ async function transcribeSingleFile(file) {
   paraSrc[0] = url;
 
   setBusy(true);
+  lastDecodeSec = 0;
+  const decT0 = performance.now();
   setProgress(true, `Decoding ${file.name}…`, 0.05);
   try {
     const pcm = await decodeAudioTo16k(file);
+    lastDecodeSec = (performance.now() - decT0) / 1000;
     lastAudioPcm = pcm;
     lastAudioPeaks = computeWaveformPeaks(pcm, 110);
     $("recTimer").textContent = formatTimer((pcm.length / 16000) * 1000);
@@ -1472,6 +1516,19 @@ function renderBatchList() {
   const doneItems = batchItems.filter(it => it.status === "done");
   $("batchCountBadge").textContent = batchItems.length ? `(${batchItems.length})` : "";
   $("btnBatchStart").disabled = !ready || batchRunning || !batchItems.some(it => it.status === "queued");
+  const ovBar = $("batchOverallBar");
+  if (ovBar) {
+    if (!batchItems.length) { ovBar.hidden = true; }
+    else {
+      const totDone = doneItems.length;
+      const totElapsed = doneItems.reduce((a, x) => a + (x.elapsedSec || 0), 0);
+      const avg = totDone ? totElapsed / totDone : 0;
+      const rem = batchItems.filter(x => x.status === "queued" || x.status === "running").length;
+      const eta = (batchRunning && avg > 0 && rem > 0) ? ` · ETA ~${Math.round(avg * rem)}s` : "";
+      ovBar.textContent = `${totDone} / ${batchItems.length} files · Total: ${totElapsed.toFixed(1)}s${eta}`;
+      ovBar.hidden = false;
+    }
+  }
   $("btnBatchRerunAll").disabled = !ready || batchRunning || !batchItems.some(it => (it.status === "done" || it.status === "error") && it.file);
   $("btnBatchClear").disabled = batchRunning || !batchItems.length;
   $("btnBatchExportAll").disabled = !doneItems.length;
@@ -1499,7 +1556,7 @@ function renderBatchList() {
     const pct = it.status === "done" ? 100 : Math.round((it.progress || 0) * 100);
     const displayName = it.label || it.file?.name || "Audio";
     const meta = it.status === "done"
-      ? `${it.lang || "?"} · ${(it.rtf ? (1 / it.rtf).toFixed(1) : "—")}× RT · ${it.durationSec.toFixed(1)}s · ${it.words.length} words`
+      ? `${it.lang || "?"} · ${(it.rtf ? (1 / it.rtf).toFixed(1) : "—")}× RT · took ${(it.elapsedSec || 0).toFixed(1)}s · ${it.durationSec.toFixed(1)}s audio · ${it.words.length} words`
       : it.status === "running"
         ? `Transcribing… ${pct}%`
         : it.status === "error"
@@ -2699,6 +2756,12 @@ function bindEvents() {
   $("setCleanAudio").addEventListener("change", e => {
     settings.cleanAudio = e.target.checked; saveSettings();
     toast(e.target.checked ? "Audio Boost / Denoise ON (highpass + afftdn + loudnorm)" : "Audio Boost / Denoise OFF");
+    updateTelemetry();
+  });
+  $("setShowTelemetry").addEventListener("change", e => {
+    settings.showTelemetry = e.target.checked; saveSettings();
+    $("telemetryStrip").hidden = !e.target.checked;
+    if (e.target.checked) updateTelemetry();
   });
   $("setPreload").addEventListener("change", e => { settings.preload = e.target.checked; saveSettings(); });
 
@@ -2900,6 +2963,68 @@ function startLiveWatcher() {
   setInterval(check, 3000);
 }
 
+// -------------------- Live Telemetry Strip (RAM, Elapsed, ETA, WPM, Mic CLIP, VAD, Config) --------------------
+function startJobTimer() {
+  stopJobTimer();
+  jobStartPerf = performance.now();
+  jobTimerId = setInterval(() => {
+    if (!busyFlag || !jobStartPerf) return;
+    const el = (performance.now() - jobStartPerf) / 1000;
+    const tEl = $("telTime");
+    if (tEl && !tEl.textContent.includes("ETA")) tEl.textContent = `Elapsed ${el.toFixed(1)}s…`;
+  }, 300);
+}
+function stopJobTimer() {
+  if (jobTimerId) { clearInterval(jobTimerId); jobTimerId = null; }
+  jobStartPerf = 0;
+}
+function updateTelemetry() {
+  if (settings.showTelemetry === false || document.hidden) return;
+  // 1. RAM (Chrome/Edge JS Heap + Loaded Model Estimate)
+  let estMb = 8; // Silero VAD baseline
+  if (loaded[PACKS.hi.file]) estMb += 110;
+  if (loaded[PACKS.en.file]) estMb += 115;
+  if (lidLangs) estMb += 18;
+  const heapMb = (performance.memory && performance.memory.usedJSHeapSize)
+    ? Math.round(performance.memory.usedJSHeapSize / (1024 * 1024))
+    : null;
+  $("telRam").textContent = heapMb !== null
+    ? `RAM ~${heapMb + estMb} MB (JS ${heapMb} + M ${estMb})`
+    : `RAM ~${estMb} MB (models)`;
+  // 2. WPM & Words (O(1) zero-allocation read from metricWords!)
+  const wCnt = parseInt($("metricWords")?.textContent || "0", 10) || 0;
+  const dur = recording ? ((performance.now() - recording.t0) / 1000) : lastDurationSec;
+  const wpm = dur > 2 ? Math.round((wCnt / dur) * 60) : 0;
+  $("telWpm").textContent = `${wCnt}w · ${wpm || "—"} WPM`;
+  // 3. Mic level & CLIP!
+  const micEl = $("telMic");
+  if (recording) {
+    const dbTxt = $("dbMeter")?.textContent || "--";
+    const dbNum = parseFloat(dbTxt);
+    if (!isNaN(dbNum) && dbNum >= -1.5) { micEl.textContent = `Mic ${dbTxt} CLIP!`; micEl.className = "tel-pill crit"; }
+    else if (!isNaN(dbNum) && dbNum < -45) { micEl.textContent = `Mic ${dbTxt} LOW`; micEl.className = "tel-pill warn"; }
+    else { micEl.textContent = `Mic ${dbTxt}`; micEl.className = "tel-pill ok"; }
+  } else { micEl.textContent = "Mic Idle"; micEl.className = "tel-pill"; }
+  // 4. VAD dot
+  const dot = $("telVadDot"), vtxt = $("telVadText");
+  if (recording) {
+    if (autoPausedBySilence) { dot.className = "vad-dot pause"; vtxt.textContent = "Auto-Paused"; }
+    else {
+      const dbNum = parseFloat($("dbMeter")?.textContent || "-99");
+      if (!isNaN(dbNum) && dbNum > (settings.vadFloor || -55)) { dot.className = "vad-dot speak"; vtxt.textContent = "Speaking"; }
+      else { dot.className = "vad-dot"; vtxt.textContent = "Silence"; }
+    }
+  } else if (busyFlag) { dot.className = "vad-dot pause"; vtxt.textContent = "Working"; }
+  else { dot.className = "vad-dot"; vtxt.textContent = "Idle"; }
+  // 5. Active engine config chip
+  $("telConfig").textContent = [
+    `${activeThreads}T`,
+    relaxedActive ? "SIMD" : "Base",
+    `B${settings.beam}`,
+    settings.cleanAudio ? "Denoise" : null,
+  ].filter(Boolean).join(" · ");
+}
+
 // -------------------- Startup --------------------
 async function init() {
   syncSettingsUI();
@@ -2916,6 +3041,8 @@ async function init() {
     saveSettings(); syncSettingsUI();
     $("smartBenchNote").textContent = `${r.tier} (${r.ms}ms · ${r.cores}C) → Auto ${r.threads}T · B${r.beam}`;
   }
+  updateTelemetry();
+  setInterval(updateTelemetry, 1500);
   startLiveWatcher();
   try {
     const r = await fetch("/api/info", { cache: "no-store" });

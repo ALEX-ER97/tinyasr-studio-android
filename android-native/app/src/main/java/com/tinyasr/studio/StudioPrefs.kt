@@ -177,6 +177,10 @@ class StudioPrefs(context: Context) {
         get() = sp.getString("smBannedWords", "") ?: ""
         set(v) = sp.edit().putString("smBannedWords", v).apply()
 
+    var showTelemetry: Boolean
+        get() = sp.getBoolean("showTelemetry", true)
+        set(v) = sp.edit().putBoolean("showTelemetry", v).apply()
+
     var lastUpdateCheckMs: Long
         get() = sp.getLong("lastUpdateCheckMs", 0L)
         set(v) = sp.edit().putLong("lastUpdateCheckMs", v).apply()
@@ -263,7 +267,7 @@ class StudioPrefs(context: Context) {
             .remove("autoStopMinutes").remove("customFillers")
             .remove("smAutoDetect").remove("smVoiceCmd").remove("smAutoSummary")
             .remove("smAutoName").remove("smNumFormat").remove("smBilingualSrt")
-            .remove("smAppLock").remove("smWifiSync")
+            .remove("smAppLock").remove("smWifiSync").remove("showTelemetry")
             .apply()
     }
 }

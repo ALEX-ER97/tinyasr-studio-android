@@ -44,6 +44,7 @@ data class BatchItemUi(
     val langOverride: String,
     val detectedLang: String,
     val speedRtf: Double?,
+    val elapsedSec: Double = 0.0,
     val text: String,
     val error: String?,
     val hasUri: Boolean = true,
@@ -112,6 +113,16 @@ fun StudioScreen(
     onUpdateSmPcUrl: (String) -> Unit,
     smBannedWords: String,
     onUpdateSmBannedWords: (String) -> Unit,
+    showTelemetry: Boolean,
+    onToggleShowTelemetry: (Boolean) -> Unit,
+    telRamText: String,
+    telTimeText: String,
+    telWpmText: String,
+    telMicText: String,
+    telMicState: String,
+    telVadState: String,
+    telBattText: String,
+    telCacheText: String,
     isSpeaking: Boolean,
     onToggleSpeak: () -> Unit,
     onShareQuoteCard: () -> Unit,
@@ -503,6 +514,17 @@ fun StudioScreen(
                         }
                     }
                 }
+                // Batch Overall Progress & ETA
+                if (batchItems.isNotEmpty()) {
+                    val doneCnt = batchItems.count { it.status == "done" }
+                    val totEl = batchItems.filter { it.status == "done" }.sumOf { it.elapsedSec }
+                    val rem = batchItems.count { it.status == "queued" || it.status == "running" }
+                    val eta = if (batchRunning && doneCnt > 0 && rem > 0) " · ETA ~%.0fs".format((totEl / doneCnt) * rem) else ""
+                    Text(
+                        "$doneCnt / ${batchItems.size} files · Total: %.1fs$eta".format(totEl),
+                        color = pal.accentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                    )
+                }
                 // Search & Filter Pills in Batch Queue
                 OutlinedTextField(
                     value = batchSearch,
@@ -574,7 +596,8 @@ fun StudioScreen(
                                         if (it.error != null) Text(it.error, color = pal.accentRose, fontSize = 11.sp)
                                         if (it.speedRtf != null) {
                                             val metaHint = if (isDone && !isOpen) " · Tap to view" else ""
-                                            Text("${it.detectedLang} · %.1f× RT$metaHint".format(it.speedRtf), color = pal.accentCyan, fontSize = 11.sp)
+                                            val tookStr = if (it.elapsedSec > 0.05) " · took %.1fs".format(it.elapsedSec) else ""
+                                            Text("${it.detectedLang} · %.1f× RT$tookStr$metaHint".format(it.speedRtf), color = pal.accentCyan, fontSize = 11.sp)
                                         }
                                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                             val nextLang = when (it.langOverride) {
@@ -745,6 +768,31 @@ fun StudioScreen(
                             pal = pal,
                             onSeekSec = onSeekSec,
                         )
+                        if (showTelemetry) {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val vadCol = when (telVadState) {
+                                    "speak" -> pal.accentEmerald; "pause" -> pal.accentAmber; else -> pal.textSecondary
+                                }
+                                val vadLbl = when (telVadState) {
+                                    "speak" -> "● Speak"; "silence" -> "○ Silence"; "pause" -> "● Pause"; else -> "○ Idle"
+                                }
+                                val micCol = when (telMicState) {
+                                    "crit" -> pal.accentRose; "warn" -> pal.accentAmber; "ok" -> pal.accentEmerald; else -> pal.textSecondary
+                                }
+                                TelemetryChip(vadLbl, vadCol, pal)
+                                TelemetryChip(telRamText, pal.accentCyan, pal)
+                                TelemetryChip(telTimeText, pal.accentAmber, pal)
+                                TelemetryChip(telWpmText, pal.accentViolet, pal)
+                                TelemetryChip(telMicText, micCol, pal)
+                                if (telBattText.isNotBlank()) TelemetryChip(telBattText, if (telBattText.contains("HOT")) pal.accentRose else pal.accentEmerald, pal)
+                                if (telCacheText.isNotBlank()) TelemetryChip(telCacheText, pal.textSecondary, pal)
+                                TelemetryChip("B$beam · ${threads}T · ${langMode.uppercase()}" + if (lowCpu) " · Lite" else "", pal.accentCyan, pal)
+                            }
+                        }
                     }
                 }
 
@@ -1030,7 +1078,7 @@ fun StudioScreen(
                                     viewingRelease = releases.firstOrNull { it.tag.removePrefix("v") == BuildConfig.VERSION_NAME }
                                         ?: AppRelease(
                                             tag = "v${BuildConfig.VERSION_NAME}", name = "TinyASR Studio v${BuildConfig.VERSION_NAME}", publishedAt = "Installed",
-                                            notes = "• Universal CPU Threads (auto-detects all device cores, up to 32T)\n• Dedicated 🧠 SMART Features Category (#1–#20, individual ON/OFF toggles, ZERO native changes!)\n• #1 Auto-Detect Benchmark · #2 Voice Commands · #3 Offline Summary & Key Points\n• #5 Smart Auto-Naming · #6 Numbers/Times/URLs · #7 Dual-Line Bilingual .SRT\n• #9 Smart App Lock (PIN/Biometric) · #10 Local Wi-Fi Sync (Phone → PC)\n• #11 YouTube Chapters · #12 Speaker Turns · #13 SEO Hashtags · #14 Offline TTS\n• #15 PII Redactor · #16 Profanity Mask · #17 Script Heatmap · #18 Backup/Restore JSON\n• #19 Liquid Glass Quote Card (.PNG) · #20 Global Search (All History + Batch)\n• Batch 📁 Select Folder Upload (recursive audio/video scan) + Search/Filter/Rename/Re-run All\n• Beam 1/2/4/8 Selector + Widgets + Quick Settings Tile + Offline .PDF Export",
+                                            notes = "• Live Telemetry Strip (RAM, Elapsed/ETA/Decode-ASR Breakdown, Live RT×, WPM, Mic CLIP!, Battery/Thermal, Cache/APK, Config Chip, VAD Dot)\n• Batch Overall Progress, ETA & per-file 'took Xs'\n• Background-paused Telemetry & IO-offloaded Cache Size (zero UI jank & 0% idle drain!)\n• Universal CPU Threads + All 20 🧠 SMART Features (#1–#20) + Batch 📁 Select Folder\n• Beam 1/2/4/8 Selector + Widgets + Quick Settings Tile + Offline .PDF Export",
                                             apkUrl = "", apkName = "", apkSizeBytes = 0L, isLatest = false,
                                         )
                                 }
@@ -1113,6 +1161,7 @@ fun StudioScreen(
                         SettingToggle("Keep Screen On", keepScreenOn, pal, onToggleKeepScreenOn)
                         SettingToggle("Auto-Delete Old Cache", autoCleanCache, pal, onToggleAutoCleanCache)
                         SettingToggle("Auto-Check Updates (24h)", autoCheckUpdates, pal, onToggleAutoCheckUpdates)
+                        SettingToggle("Show Live Indicators (RAM/Time/Batt)", showTelemetry, pal, onToggleShowTelemetry)
                         Text("Auto-Stop Recording Timer: ${if (autoStopMinutes == 0) "Off" else "${autoStopMinutes}m"}", color = pal.textPrimary, fontSize = 12.sp)
                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             listOf(0 to "Off", 5 to "5m", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (m, lbl) ->
@@ -1832,6 +1881,20 @@ private fun findActiveWordIndex(words: List<WordToken>, posSec: Double): Int {
     }
     while (ans >= 0 && (words[ans].text == "\n" || words[ans].text == "\n\n")) ans--
     return ans
+}
+
+@Composable
+private fun TelemetryChip(text: String, color: Color, pal: GlassPalette) {
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(pal.glassFill)
+            .border(0.8.dp, pal.glassBorder, shape)
+            .padding(horizontal = 7.dp, vertical = 2.dp),
+    ) {
+        Text(text, color = color, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+    }
 }
 
 @Composable
