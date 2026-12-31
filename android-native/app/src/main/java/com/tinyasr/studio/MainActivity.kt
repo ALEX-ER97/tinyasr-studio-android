@@ -52,6 +52,22 @@ class MainActivity : ComponentActivity() {
     private var updateError = mutableStateOf<String?>(null)
     private var downloadingTag = mutableStateOf<String?>(null)
     private var downloadProgress = mutableStateOf(0f)
+    private var lastCrashLog = mutableStateOf<String?>(null)
+
+    private fun installCrashLogger() {
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val f = java.io.File(filesDir, "last_crash.txt")
+                f.writeText("Thread: ${thread.name}\n${android.util.Log.getStackTraceString(throwable)}")
+            } catch (_: Throwable) {}
+            prev?.uncaughtException(thread, throwable)
+        }
+        try {
+            val f = java.io.File(filesDir, "last_crash.txt")
+            if (f.exists() && f.length() > 0) lastCrashLog.value = f.readText()
+        } catch (_: Throwable) {}
+    }
 
     private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         if (ok) startLiveRecording() else toast("Microphone permission denied")
@@ -63,9 +79,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashLogger()
         engine = TinyAsrEngine(this)
         loadHistory()
-        status.value = "Ready (TinyASR v${engine.version()} · HI & EN Offline)"
+        val ver = try { engine.version() } catch (_: Throwable) { 0 }
+        status.value = "Ready (TinyASR v$ver · HI & EN Offline)"
 
         setContent {
             StudioScreen(
@@ -127,6 +145,13 @@ class MainActivity : ComponentActivity() {
                 downloadProgress = downloadProgress.value,
                 onCheckUpdates = { checkForAppUpdates() },
                 onInstallRelease = { rel -> downloadAndInstallRelease(rel) },
+                lastCrashLog = lastCrashLog.value,
+                onCopyCrashLog = { lastCrashLog.value?.let { copyText(it) } },
+                onClearCrashLog = {
+                    try { java.io.File(filesDir, "last_crash.txt").delete() } catch (_: Throwable) {}
+                    lastCrashLog.value = null
+                    toast("Crash log cleared")
+                },
             )
         }
     }
@@ -190,68 +215,111 @@ class MainActivity : ComponentActivity() {
         words.clear()
         transcriptText.value = ""
         recordJob = lifecycleScope.launch(Dispatchers.IO) {
-            val activeLang = if (langMode.value == "auto") "hi" else langMode.value
-            val pack = if (activeLang == "en") "en" else "hi"
-            engine.loadPack(pack)
-            val session = engine.startSession(activeLang, beam.value, lowCpu = false)
-            if (session == 0L) {
-                withContext(Dispatchers.Main) { isRecording.value = false; status.value = "Failed to start session" }
-                return@launch
-            }
-            val recorder = AudioHelper.createMicRecorder()
-            val shortBuf = ShortArray(640)
-            val floatBuf = FloatArray(640)
-            val fullPcm = ArrayList<Float>()
-            recorder.startRecording()
-            withContext(Dispatchers.Main) { status.value = "Listening ($activeLang)…" }
+            var recorder: android.media.AudioRecord? = null
+            var session = 0L
+            val chunks = ArrayList<FloatArray>()
+            var totalSamples = 0
             try {
+                val activeLang = if (langMode.value == "auto") "hi" else langMode.value
+                val pack = if (activeLang == "en") "en" else "hi"
+                val ok = engine.loadPack(pack)
+                if (!ok) {
+                    withContext(Dispatchers.Main) {
+                        isRecording.value = false
+                        status.value = engine.lastError ?: "Failed to load $pack model"
+                    }
+                    return@launch
+                }
+                session = engine.startSession(activeLang, beam.value, lowCpu = false)
+                if (session == 0L) {
+                    withContext(Dispatchers.Main) {
+                        isRecording.value = false
+                        status.value = "Failed to start TinyASR session"
+                    }
+                    return@launch
+                }
+                recorder = AudioHelper.createMicRecorder()
+                val shortBuf = ShortArray(640)
+                val localWave = MutableList(44) { 0.1f }
+                recorder.startRecording()
+                withContext(Dispatchers.Main) { status.value = "Listening ($activeLang)…" }
+
                 while (isRecording.value) {
                     val n = recorder.read(shortBuf, 0, shortBuf.size)
                     if (n <= 0) continue
+                    val fChunk = FloatArray(n)
                     var peak = 0f
                     for (i in 0 until n) {
                         val v = shortBuf[i] / 32768f
-                        floatBuf[i] = v
-                        fullPcm.add(v)
-                        val av = abs(v); if (av > peak) peak = av
+                        fChunk[i] = v
+                        val av = abs(v)
+                        if (av > peak) peak = av
                     }
-                    parseSessionEvents(engine.pushSessionAudio(session, floatBuf.copyOf(n)))
-                    val wave = waveform.value.toMutableList()
-                    wave.removeAt(0); wave.add((peak * 4f).coerceIn(0.08f, 1f))
-                    withContext(Dispatchers.Main) { waveform.value = wave }
+                    chunks.add(fChunk)
+                    totalSamples += n
+                    parseSessionEvents(engine.pushSessionAudio(session, fChunk))
+                    localWave.removeAt(0)
+                    localWave.add((peak * 4f).coerceIn(0.08f, 1f))
+                    val waveCopy = localWave.toList()
+                    withContext(Dispatchers.Main) { waveform.value = waveCopy }
                 }
                 parseSessionEvents(engine.finishSession(session))
-            } finally {
-                recorder.stop(); recorder.release()
-                engine.freeSession(session)
-                val arr = fullPcm.toFloatArray()
-                lastPcm = arr
+            } catch (e: Throwable) {
                 withContext(Dispatchers.Main) {
-                    hasMedia.value = arr.isNotEmpty()
-                    durationSec.value = arr.size / 16000.0
-                    waveform.value = AudioHelper.computeRmsPeaks(arr, 44)
-                    status.value = "Recording stopped (%.1fs)".format(durationSec.value)
+                    isRecording.value = false
+                    status.value = "Mic error: ${e.message ?: e::class.java.simpleName}"
+                    toast("Recording error: ${e.message ?: "unknown"}")
+                }
+            } finally {
+                try {
+                    if (recorder != null && recorder.recordingState == android.media.AudioRecord.RECORDSTATE_RECORDING) {
+                        recorder.stop()
+                    }
+                } catch (_: Throwable) {}
+                try { recorder?.release() } catch (_: Throwable) {}
+                try { if (session != 0L) engine.freeSession(session) } catch (_: Throwable) {}
+
+                if (totalSamples > 0) {
+                    val arr = FloatArray(totalSamples)
+                    var off = 0
+                    for (c in chunks) { c.copyInto(arr, off); off += c.size }
+                    chunks.clear()
+                    lastPcm = arr
+                    val peaks = AudioHelper.computeRmsPeaks(arr, 44)
+                    withContext(Dispatchers.Main) {
+                        hasMedia.value = true
+                        durationSec.value = arr.size / 16000.0
+                        waveform.value = peaks
+                        status.value = "Recording stopped (%.1fs)".format(durationSec.value)
+                    }
+                } else {
+                    withContext(Dispatchers.Main) { isRecording.value = false }
                 }
             }
         }
     }
 
     private suspend fun parseSessionEvents(raw: String) {
-        val arr = JSONArray(raw)
-        for (i in 0 until arr.length()) {
-            val ev = arr.getJSONObject(i)
-            val type = ev.optString("type")
-            if (type == "commit" || type == "replace") {
-                val ws = ev.optJSONArray("words") ?: continue
-                withContext(Dispatchers.Main) {
-                    if (type == "replace") words.clear()
-                    for (j in 0 until ws.length()) {
-                        val w = ws.getJSONObject(j)
-                        words.add(WordToken(w.getString("text"), w.optDouble("start", 0.0), w.optDouble("end", 0.0), w.optBoolean("join", false)))
+        if (raw.isBlank()) return
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val ev = arr.getJSONObject(i)
+                val type = ev.optString("type")
+                if (type == "commit" || type == "replace") {
+                    val ws = ev.optJSONArray("words") ?: continue
+                    withContext(Dispatchers.Main) {
+                        if (type == "replace") words.clear()
+                        for (j in 0 until ws.length()) {
+                            val w = ws.getJSONObject(j)
+                            words.add(WordToken(w.getString("text"), w.optDouble("start", 0.0), w.optDouble("end", 0.0), w.optBoolean("join", false)))
+                        }
+                        transcriptText.value = ExportHelper.wordsToText(words)
                     }
-                    transcriptText.value = ExportHelper.wordsToText(words)
                 }
             }
+        } catch (_: Throwable) {
+            // Ignore malformed incremental event JSON without crashing
         }
     }
 

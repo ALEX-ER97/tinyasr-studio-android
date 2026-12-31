@@ -27,6 +27,7 @@ class TinyAsrEngine(private val context: Context) {
 
     @Volatile private var activeThreads: Int = 2
     @Volatile private var useTinypar: Boolean = true
+    @Volatile var lastError: String? = null
 
     // Context biasing
     var ctxTitle: String = ""
@@ -80,24 +81,32 @@ class TinyAsrEngine(private val context: Context) {
 
     suspend fun loadPack(pack: String, threads: Int = activeThreads, tinypar: Boolean = useTinypar): Boolean =
         withContext(Dispatchers.IO) {
-            activeThreads = threads
-            useTinypar = tinypar
-            val vad = ensureUnpacked("silero_vad.onnx.gz", "silero_vad.onnx")
-            val paraPath = if (tinypar) ensureUnpacked("tinypar.tpar.gz", "tinypar.tpar").absolutePath else ""
-            when (pack) {
-                "hi" -> {
-                    if (hiHandle != 0L) return@withContext true
-                    val asr = ensureUnpacked("hi-mr-ur.tzf.gz", "hi-mr-ur.tzf")
-                    hiHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, threads)
-                    hiHandle != 0L
+            try {
+                lastError = null
+                activeThreads = threads.coerceIn(1, 4)
+                useTinypar = tinypar
+                val vad = ensureUnpacked("silero_vad.onnx.gz", "silero_vad.onnx")
+                val paraPath = if (tinypar) ensureUnpacked("tinypar.tpar.gz", "tinypar.tpar").absolutePath else ""
+                when (pack) {
+                    "hi" -> {
+                        if (hiHandle != 0L) return@withContext true
+                        val asr = ensureUnpacked("hi-mr-ur.tzf.gz", "hi-mr-ur.tzf")
+                        hiHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, activeThreads)
+                        if (hiHandle == 0L) lastError = "Failed loading Hindi model (${asr.length()} bytes)"
+                        hiHandle != 0L
+                    }
+                    "en" -> {
+                        if (enHandle != 0L) return@withContext true
+                        val asr = ensureUnpacked("en-ru-uk.tzf.gz", "en-ru-uk.tzf")
+                        enHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, activeThreads)
+                        if (enHandle == 0L) lastError = "Failed loading English model (${asr.length()} bytes)"
+                        enHandle != 0L
+                    }
+                    else -> false
                 }
-                "en" -> {
-                    if (enHandle != 0L) return@withContext true
-                    val asr = ensureUnpacked("en-ru-uk.tzf.gz", "en-ru-uk.tzf")
-                    enHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, threads)
-                    enHandle != 0L
-                }
-                else -> false
+            } catch (e: Throwable) {
+                lastError = e.message ?: e::class.java.simpleName
+                false
             }
         }
 

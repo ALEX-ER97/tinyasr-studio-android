@@ -81,6 +81,9 @@ fun StudioScreen(
     downloadProgress: Float,
     onCheckUpdates: () -> Unit,
     onInstallRelease: (AppRelease) -> Unit,
+    lastCrashLog: String? = null,
+    onCopyCrashLog: () -> Unit = {},
+    onClearCrashLog: () -> Unit = {},
 ) {
     val pal = if (isDark) DarkGlassPalette else LightGlassPalette
     var showSettings by remember { mutableStateOf(false) }
@@ -436,6 +439,20 @@ fun StudioScreen(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { onApplyContext(ctxTitle, ctxDesc, ctxCaption, ctxScore) }) { Text("Apply Bias") }
                             TextButton(onClick = { onFreeRam() }) { Text("Free RAM", color = pal.accentRose) }
+                        }
+
+                        if (!lastCrashLog.isNullOrBlank()) {
+                            HorizontalDivider(color = pal.glassBorder)
+                            Text("CRASH DIAGNOSTICS", color = pal.accentRose, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                            GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(10.dp)) {
+                                Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(lastCrashLog.take(360), color = pal.textSecondary, fontSize = 10.sp, lineHeight = 13.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        GlassPill("Copy Log", pal.accentCyan, pal, onClick = onCopyCrashLog)
+                                        GlassPill("Clear", pal.accentRose, pal, onClick = onClearCrashLog)
+                                    }
+                                }
+                            }
                         }
                     }
                 },
