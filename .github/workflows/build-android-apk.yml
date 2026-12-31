@@ -22,6 +22,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Compute Version
         id: ver
@@ -104,16 +106,34 @@ jobs:
           name: TinyASR-Studio-${{ steps.ver.outputs.tag }}-arm64-apk
           path: android-native/TinyASR-Studio-${{ steps.ver.outputs.tag }}.apk
 
+      - name: Generate Detailed Changelog Notes
+        id: notes
+        run: |
+          PREV_TAG="$(git describe --tags --abbrev=0 2>/dev/null || echo "")"
+          {
+            echo "### TinyASR Studio ${{ steps.ver.outputs.tag }} — What's New & Changed"
+            echo ""
+            if [ -n "$PREV_TAG" ]; then
+              echo "**Changes since $PREV_TAG:**"
+              git log "$PREV_TAG..HEAD" --pretty=format:"- %s (%h)" --no-merges
+            else
+              echo "**Highlights:**"
+              git log -n 10 --pretty=format:"- %s (%h)" --no-merges
+            fi
+            echo ""
+            echo ""
+            echo "**Included Packs & Features:**"
+            echo "- Offline Hindi (\`hi\`, \`hi-Deva\`) & English (\`en\`) INT4 Zipformer + Silero VAD + tinylid + tinypar"
+            echo "- Liquid Glass UI (Dark Black & Light White modes) + Silk Wave backdrop"
+            echo "- Live Record, Upload, Re-run, Remove, Waveform, Segments/Edit, Hinglish (अ↔A), Cleanup, Stats, History"
+            echo "- In-App Updater (Latest & All Older Versions + Read Changelog + Clean APKs)"
+          } > /tmp/release_notes.md
+          cat /tmp/release_notes.md
+
       - name: Publish GitHub Release (powers in-app Latest & All Older Versions updater!)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: "TinyASR Studio ${{ steps.ver.outputs.tag }}"
-          generate_release_notes: true
-          body: |
-            On-device Hindi (`hi`, `hi-Deva`) & English (`en`) TinyASR Studio APK (arm64-v8a).
-            - Liquid Glassmorphism UI (Dark Black & Light White modes)
-            - Offline Zipformer INT4 + Silero VAD + tinylid + tinypar
-            - In-app Updater: Latest + All Older Versions download & install
-            - Exports: .TXT, .SRT, .VTT, .LRC, .MD, .JSON
+          body_path: /tmp/release_notes.md
           files: android-native/TinyASR-Studio-${{ steps.ver.outputs.tag }}.apk

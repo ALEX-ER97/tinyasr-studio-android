@@ -94,6 +94,7 @@ fun StudioScreen(
     var showHistory by remember { mutableStateOf(false) }
     var showCleanup by remember { mutableStateOf(false) }
     var showReplace by remember { mutableStateOf(false) }
+    var viewingRelease by remember { mutableStateOf<AppRelease?>(null) }
 
     var viewMode by remember { mutableStateOf("paragraph") } // paragraph | segments | edit
     var findText by remember { mutableStateOf("") }
@@ -351,8 +352,35 @@ fun StudioScreen(
                         Text("APP UPDATES & ALL VERSIONS", color = pal.accentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                         GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", color = pal.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
+                                    color = pal.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                                )
                                 Text("Repo: ${AppUpdater.REPO}", color = pal.textSecondary, fontSize = 11.sp)
+                                GlassPill("📄 What's New in v${BuildConfig.VERSION_NAME}", pal.accentCyan, pal) {
+                                    viewingRelease = releases.firstOrNull {
+                                        it.tag.removePrefix("v") == BuildConfig.VERSION_NAME
+                                    } ?: AppRelease(
+                                        tag = "v${BuildConfig.VERSION_NAME}",
+                                        name = "TinyASR Studio v${BuildConfig.VERSION_NAME}",
+                                        publishedAt = "Installed",
+                                        notes = "• Offline Hindi (hi, hi-Deva) & English (en) TinyASR INT4 + Silero VAD + tinylid + tinypar\n" +
+                                                "• Liquid Glass UI (Dark Black & Light White modes) + Silk Wave backdrop\n" +
+                                                "• Live Record / Upload / Re-run / Remove / Waveform timeline\n" +
+                                                "• Paragraph / Segments (copy per line) / Edit views + Search & Replace\n" +
+                                                "• Devanagari ↔ Roman Hinglish converter (अ↔A) + Smart Cleanup (No Fillers / Fix Spaces / ।↔.)\n" +
+                                                "• Transcript Insights (WPM, chars, HI/EN mix, top words) + Saved History\n" +
+                                                "• Context Biasing + CPU Threads + tinypar toggle + Free RAM\n" +
+                                                "• Exports: Copy, .TXT, .SRT, .VTT, .LRC, .MD, .JSON\n" +
+                                                "• In-App Updater (Latest & All Older Versions) + Clean Downloaded APKs\n" +
+                                                "• Consistent signing keystore for conflict-free updates\n" +
+                                                "• MIC fallback, MediaCodec guards, 8× lower live RAM & Crash Log Viewer",
+                                        apkUrl = "",
+                                        apkName = "",
+                                        apkSizeBytes = 0L,
+                                        isLatest = false,
+                                    )
+                                }
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -393,31 +421,36 @@ fun StudioScreen(
                                         color = pal.textSecondary,
                                         fontSize = 11.sp,
                                     )
-                                    Text(latest.notes.take(180), color = pal.textSecondary, fontSize = 11.sp, lineHeight = 15.sp)
+                                    Text(latest.notes.take(120) + if (latest.notes.length > 120) "…" else "", color = pal.textSecondary, fontSize = 11.sp, lineHeight = 15.sp)
 
-                                    if (downloadingTag == latest.tag) {
-                                        LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
-                                        Text("Downloading… ${(downloadProgress * 100).toInt()}%", color = pal.accentCyan, fontSize = 11.sp)
-                                    } else {
-                                        GlassPill(if (hasNewer) "⬇ Download & Install Latest" else "↻ Re-install ${latest.tag}", pal.accentEmerald, pal) {
-                                            onInstallRelease(latest)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                        GlassPill("📄 Changes", pal.accentCyan, pal) { viewingRelease = latest }
+                                        if (downloadingTag == latest.tag) {
+                                            Text("Downloading ${(downloadProgress * 100).toInt()}%", color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterVertically))
+                                        } else {
+                                            GlassPill(if (hasNewer) "⬇ Update" else "↻ Re-install", pal.accentEmerald, pal) {
+                                                onInstallRelease(latest)
+                                            }
                                         }
                                     }
+                                    if (downloadingTag == latest.tag) {
+                                        LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
+                                    }
 
-                                    // All Older Versions List (rollback / re-install any previous version!)
+                                    // All Older Versions List (click to read changes OR download/install!)
                                     val older = releases.drop(1)
                                     if (older.isNotEmpty()) {
                                         Spacer(Modifier.height(4.dp))
-                                        Text("OLDER VERSIONS (${older.size})", color = pal.accentViolet, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text("OLDER VERSIONS (${older.size}) — Tap to read changes", color = pal.accentViolet, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                         older.forEach { rel ->
-                                            GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(10.dp)) {
+                                            GlassCard(pal, Modifier.fillMaxWidth().clickable { viewingRelease = rel }, RoundedCornerShape(10.dp)) {
                                                 Row(
                                                     Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                 ) {
                                                     Column(Modifier.weight(1f)) {
-                                                        Text(rel.tag, color = pal.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                                        Text("${rel.tag}  📄", color = pal.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                                                         Text("${rel.publishedAt} · ${AppUpdater.formatMb(rel.apkSizeBytes)}", color = pal.textSecondary, fontSize = 10.5.sp)
                                                     }
                                                     if (downloadingTag == rel.tag) {
@@ -472,6 +505,43 @@ fun StudioScreen(
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Close") } },
+            )
+        }
+
+        // Release Changelog Reader Dialog (Click any version to see full changes!)
+        viewingRelease?.let { rel ->
+            AlertDialog(
+                onDismissRequest = { viewingRelease = null },
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
+                title = {
+                    Column {
+                        Text("📄 What's New — ${rel.tag}", color = pal.accentCyan, fontWeight = FontWeight.ExtraBold, fontSize = 16.5.sp)
+                        Text(
+                            if (rel.apkSizeBytes > 0) "${rel.publishedAt} · ${AppUpdater.formatMb(rel.apkSizeBytes)}" else rel.publishedAt,
+                            color = pal.accentEmerald,
+                            fontSize = 11.5.sp,
+                        )
+                    }
+                },
+                text = {
+                    Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(rel.notes.ifBlank { "No changelog provided for this version." }, color = pal.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
+                    }
+                },
+                confirmButton = {
+                    if (rel.apkUrl.isNotBlank()) {
+                        TextButton(onClick = { onInstallRelease(rel); viewingRelease = null }) {
+                            Text("⬇ Download & Install", color = pal.accentEmerald, fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        TextButton(onClick = { viewingRelease = null }) { Text("Close") }
+                    }
+                },
+                dismissButton = {
+                    if (rel.apkUrl.isNotBlank()) {
+                        TextButton(onClick = { viewingRelease = null }) { Text("Close") }
+                    }
+                },
             )
         }
 
