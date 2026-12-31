@@ -66,17 +66,36 @@ class TinyAsrEngine(private val context: Context) {
     fun isHiLoaded(): Boolean = hiHandle != 0L
     fun isEnLoaded(): Boolean = enHandle != 0L
 
-    /** Unpacks gzipped model assets once to app internal storage (streams directly from disk to keep RAM low). */
-    private suspend fun ensureUnpacked(assetGzName: String, outName: String): File = withContext(Dispatchers.IO) {
+    /** Unpacks model assets (.dat / .gz / plain) once to internal storage with gzip magic-byte auto-detect. */
+    private suspend fun ensureUnpacked(baseName: String): File = withContext(Dispatchers.IO) {
         modelDir.mkdirs()
-        val out = File(modelDir, outName)
+        val out = File(modelDir, baseName)
         if (out.exists() && out.length() > 1024L) return@withContext out
-        val tmp = File(modelDir, "$outName.tmp")
-        context.assets.open("models/$assetGzName").use { raw ->
-            GZIPInputStream(raw).use { gz ->
-                tmp.outputStream().use { fos -> gz.copyTo(fos, 256 * 1024) }
+
+        val candidates = listOf("$baseName.dat", baseName, "$baseName.gz")
+        val available = try { context.assets.list("models")?.toList().orEmpty() } catch (_: Throwable) { emptyList() }
+        val match = candidates.firstOrNull { it in available }
+            ?: available.firstOrNull { it.startsWith(baseName) }
+            ?: throw IllegalStateException("Missing asset models/$baseName. Found: ${available.joinToString()}")
+
+        val tmp = File(modelDir, "$baseName.tmp")
+        context.assets.open("models/$match").use { raw ->
+            val bufIn = java.io.BufferedInputStream(raw, 64 * 1024)
+            bufIn.mark(4)
+            val b0 = bufIn.read()
+            val b1 = bufIn.read()
+            bufIn.reset()
+            val isGzip = (b0 == 0x1f && b1 == 0x8b)
+            val stream = if (isGzip) GZIPInputStream(bufIn, 64 * 1024) else bufIn
+            stream.use { inp ->
+                tmp.outputStream().use { fos -> inp.copyTo(fos, 256 * 1024) }
             }
         }
+        if (tmp.length() <= 0L) {
+            tmp.delete()
+            throw IllegalStateException("Unpacked $baseName is empty!")
+        }
+        if (out.exists()) out.delete()
         tmp.renameTo(out)
         out
     }
@@ -87,19 +106,19 @@ class TinyAsrEngine(private val context: Context) {
                 lastError = null
                 activeThreads = threads.coerceIn(1, 4)
                 useTinypar = tinypar
-                val vad = ensureUnpacked("silero_vad.onnx.gz", "silero_vad.onnx")
-                val paraPath = if (tinypar) ensureUnpacked("tinypar.tpar.gz", "tinypar.tpar").absolutePath else ""
+                val vad = ensureUnpacked("silero_vad.onnx")
+                val paraPath = if (tinypar) ensureUnpacked("tinypar.tpar").absolutePath else ""
                 when (pack) {
                     "hi" -> {
                         if (hiHandle != 0L) return@withContext true
-                        val asr = ensureUnpacked("hi-mr-ur.tzf.gz", "hi-mr-ur.tzf")
+                        val asr = ensureUnpacked("hi-mr-ur.tzf")
                         hiHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, activeThreads)
                         if (hiHandle == 0L) lastError = nativeError().ifBlank { "Failed loading Hindi model (${asr.length()} bytes)" }
                         hiHandle != 0L
                     }
                     "en" -> {
                         if (enHandle != 0L) return@withContext true
-                        val asr = ensureUnpacked("en-ru-uk.tzf.gz", "en-ru-uk.tzf")
+                        val asr = ensureUnpacked("en-ru-uk.tzf")
                         enHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, activeThreads)
                         if (enHandle == 0L) lastError = nativeError().ifBlank { "Failed loading English model (${asr.length()} bytes)" }
                         enHandle != 0L
@@ -114,8 +133,8 @@ class TinyAsrEngine(private val context: Context) {
 
     suspend fun detectLanguage(pcm16k: FloatArray): Pair<String, Float>? = withContext(Dispatchers.IO) {
         if (lidHandle == 0L) {
-            val vad = ensureUnpacked("silero_vad.onnx.gz", "silero_vad.onnx")
-            val lid = ensureUnpacked("tinylid.bin.gz", "tinylid.bin")
+            val vad = ensureUnpacked("silero_vad.onnx")
+            val lid = ensureUnpacked("tinylid.bin")
             lidHandle = nativeLidLoad(lid.absolutePath, vad.absolutePath, activeThreads)
         }
         if (lidHandle == 0L) return@withContext null
@@ -135,7 +154,7 @@ class TinyAsrEngine(private val context: Context) {
 
     suspend fun setParagraphs(enabled: Boolean) = withContext(Dispatchers.IO) {
         useTinypar = enabled
-        val path = if (enabled) ensureUnpacked("tinypar.tpar.gz", "tinypar.tpar").absolutePath else ""
+        val path = if (enabled) ensureUnpacked("tinypar.tpar").absolutePath else ""
         if (hiHandle != 0L) nativeSetPara(hiHandle, path)
         if (enHandle != 0L) nativeSetPara(enHandle, path)
     }

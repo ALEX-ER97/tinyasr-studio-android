@@ -78,14 +78,15 @@ jobs:
           cp target/aarch64-linux-android/release/libtinyasr.a "$GITHUB_WORKSPACE/android-native/app/src/main/cpp/prebuilt/arm64-v8a/"
           cp include/tinyasr.h include/tinylid.h "$GITHUB_WORKSPACE/android-native/app/src/main/cpp/include/"
 
-      - name: Bundle Hindi & English model packs ONLY into APK assets
+      - name: Bundle Hindi & English model packs ONLY into APK assets (.dat avoids AAPT2 .gz stripping!)
         run: |
           ASSETS="$GITHUB_WORKSPACE/android-native/app/src/main/assets/models"
           mkdir -p "$ASSETS"
           BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
           for f in hi-mr-ur.tzf.gz en-ru-uk.tzf.gz silero_vad.onnx.gz tinylid.bin.gz tinypar.tpar.gz; do
-            echo "Downloading $f ..."
-            curl -sSL --fail "$BASE/$f" -o "$ASSETS/$f"
+            OUT="${f%.gz}.dat"
+            echo "Downloading $f -> $OUT ..."
+            curl -sSL --fail "$BASE/$f" -o "$ASSETS/$OUT"
           done
           ls -lh "$ASSETS"
 

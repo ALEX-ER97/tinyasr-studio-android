@@ -32,9 +32,10 @@ New-Item -ItemType Directory -Force -Path $Prebuilt, $IncDir, $AssetsDir | Out-N
 Copy-Item "$Tmp\target\aarch64-linux-android\release\libtinyasr.a" "$Prebuilt\libtinyasr.a" -Force
 Copy-Item "$Tmp\include\tinyasr.h", "$Tmp\include\tinylid.h" $IncDir -Force
 
-Write-Host "3. Copying local Hindi & English model packs into APK assets..." -ForegroundColor Cyan
+Write-Host "3. Copying local Hindi & English model packs into APK assets (.dat avoids AAPT2 .gz bug)..." -ForegroundColor Cyan
 foreach ($f in @("hi-mr-ur.tzf.gz", "en-ru-uk.tzf.gz", "silero_vad.onnx.gz", "tinylid.bin.gz", "tinypar.tpar.gz")) {
-    Copy-Item "$RepoRoot\models\$f" "$AssetsDir\$f" -Force
+    $out = ($f -replace '\.gz$', '.dat')
+    Copy-Item "$RepoRoot\models\$f" "$AssetsDir\$out" -Force
 }
 
 Write-Host "4. Building APK with Gradle..." -ForegroundColor Cyan
