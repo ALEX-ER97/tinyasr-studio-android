@@ -795,7 +795,7 @@ function onWorkerMessage(ev) {
       const eta = d > 0.04 ? el * (1 - d) / d : 0;
       const liveRtf = (el > 0.2 && lastAudioSecForJob > 0) ? (lastAudioSecForJob * d) / el : 0;
       if (liveRtf > 0) $("metricSpeed").textContent = `${liveRtf.toFixed(1)}× RT`;
-      if (el > 0) $("telTime").textContent = `Elapsed ${el.toFixed(1)}s` + (eta > 0.2 ? ` · ETA ~${eta.toFixed(0)}s` : "");
+      if (el > 0) $("telTime").textContent = `${Math.round(d * 100)}% · ${el.toFixed(1)}s` + (eta > 0.2 ? ` · ETA ~${eta.toFixed(0)}s` : "");
       setProgress(true, `Transcribing (${LANG_LABEL[m.lang] || m.lang})…`, d);
       setStatus(`Transcribing… ${Math.round(d * 100)}% · Elapsed ${el.toFixed(1)}s` + (eta > 0.2 ? ` · ETA ~${eta.toFixed(0)}s` : ""), "busy", "Working");
     } else if (batchResolvers[m.jobId]) {

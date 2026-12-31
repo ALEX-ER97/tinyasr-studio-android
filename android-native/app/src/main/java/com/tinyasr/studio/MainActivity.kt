@@ -885,10 +885,10 @@ class MainActivity : ComponentActivity() {
                 if (mp != null && isPlaying.value) {
                     try {
                         val pos = mp.currentPosition / 1000.0
-                        if (abs(pos - playerPosSec.value) >= 0.12) playerPosSec.value = pos
+                        if (abs(pos - playerPosSec.value) >= 0.06) playerPosSec.value = pos
                     } catch (_: Throwable) {}
                 }
-                delay(240)
+                delay(120)
             }
         }
     }
@@ -1283,17 +1283,29 @@ class MainActivity : ComponentActivity() {
     private fun handlePickedFile(uri: Uri) {
         openedBatchId = null
         lifecycleScope.launch {
+            val dt0 = System.nanoTime()
+            val decodeTicker = lifecycleScope.launch {
+                while (true) {
+                    val el = (System.nanoTime() - dt0) / 1e9
+                    status.value = "Decoding audio… %.0fs".format(el)
+                    telTimeText.value = "Decoding %.0fs…".format(el)
+                    delay(500)
+                }
+            }
             try {
-                status.value = "Decoding audio…"; progress.value = 0.08f; telVadState.value = "pause"
-                val dt0 = System.nanoTime()
+                status.value = "Decoding audio…"; progress.value = 0.04f; telVadState.value = "pause"
                 val pcm = AudioHelper.decodeUriTo16kMono(this@MainActivity, uri)
+                decodeTicker.cancel()
                 lastDecodeSec = (System.nanoTime() - dt0) / 1e9
                 lastPcm = pcm; lastWavFile = null; hasWav.value = false; hasMedia.value = true
                 durationSec.value = pcm.size / 16000.0
                 waveform.value = AudioHelper.computeRmsPeaks(pcm, 44)
                 setupMediaPlayer(uri)
                 transcribePcm(pcm)
-            } catch (e: Throwable) { status.value = "Decode error: ${e.message}"; progress.value = 0f; telVadState.value = "idle" }
+            } catch (e: Throwable) {
+                decodeTicker.cancel()
+                status.value = "Decode error: ${e.message}"; progress.value = 0f; telVadState.value = "idle"
+            }
         }
     }
 
@@ -1319,12 +1331,15 @@ class MainActivity : ComponentActivity() {
                     pcm16k = pcm, lang = chosenLang, beam = beam.value,
                     onProgress = { p ->
                         progress.value = p
+                        val pct = (p * 100f).toInt().coerceIn(0, 100)
                         val el = (System.nanoTime() - t0) / 1e9
                         val eta = if (p > 0.04f) el * (1f - p) / p else 0.0
                         val liveRtf = if (el > 0.2) (audioSec * p) / el else 0.0
+                        val etaTxt = if (eta > 0.2) " · ETA ~%.0fs".format(eta) else ""
                         runOnUiThread {
                             if (liveRtf > 0) speedRtf.value = liveRtf
-                            telTimeText.value = "Elapsed %.1fs".format(el) + if (eta > 0.2) " · ETA ~%.0fs".format(eta) else ""
+                            status.value = "Transcribing $pct% · %.1fs$etaTxt".format(el)
+                            telTimeText.value = "$pct% · %.1fs$etaTxt".format(el)
                         }
                     },
                     onWords = { newWs ->
