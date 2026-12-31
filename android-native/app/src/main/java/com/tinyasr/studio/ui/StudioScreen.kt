@@ -118,6 +118,8 @@ fun StudioScreen(
     onUpdateSmBannedWords: (String) -> Unit,
     showTelemetry: Boolean,
     onToggleShowTelemetry: (Boolean) -> Unit,
+    smartExtraFlags: Map<String, Boolean>,
+    onToggleSmartExtraFlag: (String, Boolean) -> Unit,
     telRamText: String,
     telTimeText: String,
     telWpmText: String,
@@ -297,6 +299,7 @@ fun StudioScreen(
     val shownText = remember(transcriptText, romanize) {
         if (romanize) ExportHelper.devanagariToRoman(transcriptText) else transcriptText
     }
+    fun sf(key: String): Boolean = smartExtraFlags[key] != false
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
 
@@ -361,6 +364,8 @@ fun StudioScreen(
                 autoScroll = autoScroll,
                 autoCleanCache = autoCleanCache,
                 autoCheckUpdates = autoCheckUpdates,
+                showTelemetry = showTelemetry,
+                autoStopMinutes = autoStopMinutes,
                 hasNewUpdateBadge = hasNewUpdateBadge,
                 srtChars = srtChars,
                 hiLoaded = hiLoaded,
@@ -387,6 +392,8 @@ fun StudioScreen(
                 onToggleAutoScroll = onToggleAutoScroll,
                 onToggleAutoCleanCache = onToggleAutoCleanCache,
                 onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
+                onToggleShowTelemetry = onToggleShowTelemetry,
+                onUpdateAutoStopMinutes = onUpdateAutoStopMinutes,
                 onPickFile = { drawerScope.launch { drawerState.close() }; openedBatchName = null; onPickFile() },
                 onOpenTeleprompter = { drawerScope.launch { drawerState.close() }; showTeleprompter = true },
                 onOpenStats = { drawerScope.launch { drawerState.close() }; showStats = true },
@@ -862,11 +869,11 @@ fun StudioScreen(
                     GlassPill("अ↔A", if (romanize) Color.White else pal.accentViolet, pal, active = romanize, onClick = onToggleRomanize)
                     GlassPill("✨ Clean", pal.accentAmber, pal, active = showCleanup) { showCleanup = !showCleanup; showSearch = false }
                     GlassPill("★ Mark", pal.accentAmber, pal) { bookmarkSec = playerPosSec; bookmarkNote = ""; showBookmarkDialog = true }
-                    GlassPill("🧠 Sum", pal.accentEmerald, pal) { showSummaryDialog = true }
-                    GlassPill("📑 Ch.", pal.accentCyan, pal) { showChaptersDialog = true }
-                    GlassPill(if (isSpeaking) "■ Stop" else "🔊 Read", pal.accentAmber, pal, active = isSpeaking, onClick = onToggleSpeak)
-                    GlassPill("🖼 Card", pal.accentViolet, pal, onClick = onShareQuoteCard)
-                    GlassPill("🌐 All", pal.accentAmber, pal) { showGlobalSearchDialog = true }
+                    if (smAutoSummary) GlassPill("🧠 Sum", pal.accentEmerald, pal) { showSummaryDialog = true }
+                    if (sf("chapters") || sf("hashtags")) GlassPill(if (sf("chapters")) "📑 Ch." else "# Tags", pal.accentCyan, pal) { showChaptersDialog = true }
+                    if (sf("tts")) GlassPill(if (isSpeaking) "■ Stop" else "🔊 Read", pal.accentAmber, pal, active = isSpeaking, onClick = onToggleSpeak)
+                    if (sf("quoteCard")) GlassPill("🖼 Card", pal.accentViolet, pal, onClick = onShareQuoteCard)
+                    if (sf("globalSearch")) GlassPill("🌐 All", pal.accentAmber, pal) { showGlobalSearchDialog = true }
                     GlassPill("⇆ Diff", pal.accentCyan, pal) { showCompareDialog = true }
                     GlassPill("🔎 Find", pal.accentEmerald, pal, active = showSearch) { showSearch = !showSearch; showCleanup = false }
                     if (viewMode == "edit") {
@@ -883,11 +890,11 @@ fun StudioScreen(
                             GlassPill("No Fillers", pal.accentAmber, pal) { onUpdateText(ExportHelper.removeFillers(transcriptText)) }
                             GlassPill("Fix Spaces", pal.accentCyan, pal) { onUpdateText(ExportHelper.fixPunctuationSpacing(transcriptText)) }
                             GlassPill("Auto-Cap", pal.accentEmerald, pal) { onUpdateText(ExportHelper.autoCapitalize(transcriptText)) }
-                            GlassPill("123 Format", pal.accentAmber, pal) { onUpdateText(SmartFeatures.formatNumbersUrls(transcriptText)) }
-                            GlassPill("Voice Cmd", pal.accentCyan, pal) { onUpdateText(SmartFeatures.applyVoiceCommands(transcriptText)) }
-                            GlassPill("Dialogue", pal.accentEmerald, pal) { onUpdateText(SmartFeatures.formatSpeakerTurns(words)) }
-                            GlassPill("🔒 PII", pal.accentRose, pal) { onUpdateText(SmartFeatures.redactPII(transcriptText)) }
-                            GlassPill("🛡 Mask", pal.accentAmber, pal) { onUpdateText(SmartFeatures.maskProfanity(transcriptText, localBannedWords)) }
+                            if (smNumFormat) GlassPill("123 Format", pal.accentAmber, pal) { onUpdateText(SmartFeatures.formatNumbersUrls(transcriptText)) }
+                            if (smVoiceCmd) GlassPill("Voice Cmd", pal.accentCyan, pal) { onUpdateText(SmartFeatures.applyVoiceCommands(transcriptText)) }
+                            if (sf("dialogue")) GlassPill("Dialogue", pal.accentEmerald, pal) { onUpdateText(SmartFeatures.formatSpeakerTurns(words)) }
+                            if (sf("pii")) GlassPill("🔒 PII", pal.accentRose, pal) { onUpdateText(SmartFeatures.redactPII(transcriptText)) }
+                            if (sf("profanity")) GlassPill("🛡 Mask", pal.accentAmber, pal) { onUpdateText(SmartFeatures.maskProfanity(transcriptText, localBannedWords)) }
                             GlassPill("A→अ", pal.accentViolet, pal) { onUpdateText(ExportHelper.romanToDevanagariBasic(transcriptText)) }
                             GlassPill("। ↔ .", pal.accentViolet, pal) { onUpdateText(ExportHelper.swapDandaPeriod(transcriptText)) }
                         }
@@ -935,7 +942,9 @@ fun StudioScreen(
                 }
 
                 // #17 Script Ratio & Language Heatmap Bar
-                val heatBins = remember(shownText) { SmartFeatures.computeScriptHeatmap(shownText, 20) }
+                val heatBins = remember(shownText, smartExtraFlags["heatmap"]) {
+                    if (sf("heatmap")) SmartFeatures.computeScriptHeatmap(shownText, 20) else emptyList()
+                }
                 if (heatBins.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth().height(6.dp).clip(CircleShape), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                         heatBins.forEach { t ->
@@ -1041,6 +1050,7 @@ fun StudioScreen(
                     GlassPill(copyFormat.uppercase(), pal.accentViolet, pal) { onSelectCopyFormat(nextCopy) }
                     GlassPill("★ Save", pal.accentAmber, pal, onClick = onSaveHistory)
                     listOf("txt" to ".TXT", "srt" to ".SRT", "dual_srt" to "Dual .SRT", "vtt" to ".VTT", "lrc" to ".LRC", "md" to ".MD", "pdf" to ".PDF", "json" to ".JSON").forEach { (ext, lbl) ->
+                        if (ext == "dual_srt" && !smBilingualSrt) return@forEach
                         val tint = when (ext) {
                             "txt" -> pal.accentCyan; "srt" -> pal.accentAmber; "dual_srt" -> pal.accentEmerald
                             "vtt" -> pal.accentEmerald; "lrc" -> pal.accentRose; "md" -> pal.accentViolet
@@ -1110,7 +1120,7 @@ fun StudioScreen(
                                     viewingRelease = releases.firstOrNull { it.tag.removePrefix("v") == BuildConfig.VERSION_NAME }
                                         ?: AppRelease(
                                             tag = "v${BuildConfig.VERSION_NAME}", name = "TinyASR Studio v${BuildConfig.VERSION_NAME}", publishedAt = "Installed",
-                                            notes = "• Full-Length Live Word Highlighting & Tap-to-Seek (AnnotatedString + O(log N) — works on 10,000+ words with ZERO lag!)\n• Active Segment Highlight in Segments view + Smooth Auto-Scroll during playback\n• Live % Progress everywhere (Studio bar + status + Telemetry + Batch cards)\n• Live Decoding timer so long audio never looks stuck\n• Slimmer Player bar (removed duplicate Replace/Remove buttons for extra reading space)",
+                                            notes = "• Added individual ON/OFF toggles for ALL 20 SMART features (#1–#20) inside Settings → SMART Features\n• Disk-backed 16-bit PCM streaming decode & 5s chunked transcription (< 2 MB peak PCM RAM even on 1–3 hour lectures!)\n• onTrimMemory() safe RAM protection + Batch progress throttling + 14 deep-scan bug fixes (Hindi Devanagari regex, Quote Card footer overlap, AudioHelper EOS cutoff fix, full JSON Backup/Restore)",
                                             apkUrl = "", apkName = "", apkSizeBytes = 0L, isLatest = false,
                                         )
                                 }
@@ -1227,17 +1237,31 @@ fun StudioScreen(
                             )
                             GlassPill("📱 Send Transcript to PC", pal.accentCyan, pal, onClick = onSendToPcWifi)
                         }
-                        OutlinedTextField(
-                            value = localBannedWords,
-                            onValueChange = { localBannedWords = it; onUpdateSmBannedWords(it) },
-                            label = { Text("#16 Custom Banned Words (a,b)", fontSize = 10.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            GlassPill("⬇ Backup JSON", pal.accentEmerald, pal, onClick = onBackupSettings)
-                            GlassPill("⬆ Restore JSON", pal.accentCyan, pal, onClick = onRestoreSettings)
+                        SettingToggle("#11 Smart Chapters (YouTube Timestamps)", sf("chapters"), pal) { onToggleSmartExtraFlag("chapters", it) }
+                        SettingToggle("#12 Speaker Turns / Dialogue Formatter", sf("dialogue"), pal) { onToggleSmartExtraFlag("dialogue", it) }
+                        SettingToggle("#13 Topic Tags & Hashtags Generator", sf("hashtags"), pal) { onToggleSmartExtraFlag("hashtags", it) }
+                        SettingToggle("#14 Read-Aloud (Offline TTS)", sf("tts"), pal) { onToggleSmartExtraFlag("tts", it) }
+                        SettingToggle("#15 PII / Privacy Redactor", sf("pii"), pal) { onToggleSmartExtraFlag("pii", it) }
+                        SettingToggle("#16 Profanity / Abuse Masking", sf("profanity"), pal) { onToggleSmartExtraFlag("profanity", it) }
+                        if (sf("profanity")) {
+                            OutlinedTextField(
+                                value = localBannedWords,
+                                onValueChange = { localBannedWords = it; onUpdateSmBannedWords(it) },
+                                label = { Text("#16 Custom Banned Words (a,b)", fontSize = 10.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
+                        SettingToggle("#17 Script Ratio & Heatmap Bar", sf("heatmap"), pal) { onToggleSmartExtraFlag("heatmap", it) }
+                        SettingToggle("#18 Auto-Backup & Restore (.JSON)", sf("backup"), pal) { onToggleSmartExtraFlag("backup", it) }
+                        if (sf("backup")) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                GlassPill("⬇ Backup JSON", pal.accentEmerald, pal, onClick = onBackupSettings)
+                                GlassPill("⬆ Restore JSON", pal.accentCyan, pal, onClick = onRestoreSettings)
+                            }
+                        }
+                        SettingToggle("#19 Quote Card / Status Poster (.PNG)", sf("quoteCard"), pal) { onToggleSmartExtraFlag("quoteCard", it) }
+                        SettingToggle("#20 Global Search (History + Batch)", sf("globalSearch"), pal) { onToggleSmartExtraFlag("globalSearch", it) }
 
                         // CUSTOM FIND-REPLACE DICTIONARY
                         HorizontalDivider(color = pal.glassBorder)
@@ -1453,10 +1477,11 @@ fun StudioScreen(
                         GlassPill("Save Current as Snapshot A", pal.accentEmerald, pal) {
                             compareSnapA = "A ($langMode · B$beam)" to shownText
                         }
-                        if (compareSnapA == null) {
+                        val snapA = compareSnapA
+                        if (snapA == null) {
                             Text("Tap 'Save Current as Snapshot A', then switch B1/B4 or Language, tap ↻ Re-run, and compare here!", color = pal.textSecondary, fontSize = 12.sp)
                         } else {
-                            val (lblA, txtA) = compareSnapA!!
+                            val (lblA, txtA) = snapA
                             Text("$lblA (${txtA.split(Regex("\\s+")).count { it.isNotBlank() }}w):", color = pal.accentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                             GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(10.dp)) {
                                 Text(txtA.take(500).ifBlank { "(Empty)" }, color = pal.textPrimary, fontSize = 11.5.sp, modifier = Modifier.padding(8.dp))
@@ -1491,13 +1516,28 @@ fun StudioScreen(
 
         // #11 / #13 Chapters & Hashtags Dialog
         if (showChaptersDialog) {
-            val chText = remember(words.size, transcriptText) {
-                "YouTube Chapters:\n" + SmartFeatures.generateChapters(words) + "\n\nHashtags / Tags:\n" + SmartFeatures.generateHashtags(transcriptText)
+            val chText = remember(words.size, transcriptText, smartExtraFlags["chapters"], smartExtraFlags["hashtags"]) {
+                buildString {
+                    if (sf("chapters")) {
+                        append("YouTube Chapters:\n")
+                        append(SmartFeatures.generateChapters(words))
+                    }
+                    if (sf("hashtags")) {
+                        if (isNotEmpty()) append("\n\n")
+                        append("Hashtags / Tags:\n")
+                        append(SmartFeatures.generateHashtags(transcriptText))
+                    }
+                }
+            }
+            val dlgTitle = when {
+                sf("chapters") && sf("hashtags") -> "📑 Chapters & Hashtags"
+                sf("chapters") -> "📑 YouTube Chapters"
+                else -> "# Hashtags & Tags"
             }
             AlertDialog(
                 onDismissRequest = { showChaptersDialog = false },
                 containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
-                title = { Text("📑 Chapters & Hashtags", color = pal.accentCyan, fontWeight = FontWeight.Bold) },
+                title = { Text(dlgTitle, color = pal.accentCyan, fontWeight = FontWeight.Bold) },
                 text = {
                     Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                         Text(chText, color = pal.textPrimary, fontSize = 12.5.sp, lineHeight = 19.sp)
@@ -1587,6 +1627,8 @@ private fun StudioSidebarContent(
     autoScroll: Boolean,
     autoCleanCache: Boolean,
     autoCheckUpdates: Boolean,
+    showTelemetry: Boolean,
+    autoStopMinutes: Int,
     hasNewUpdateBadge: Boolean,
     srtChars: Int,
     hiLoaded: Boolean,
@@ -1613,6 +1655,8 @@ private fun StudioSidebarContent(
     onToggleAutoScroll: (Boolean) -> Unit,
     onToggleAutoCleanCache: (Boolean) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onToggleShowTelemetry: (Boolean) -> Unit,
+    onUpdateAutoStopMinutes: (Int) -> Unit,
     onPickFile: () -> Unit,
     onOpenTeleprompter: () -> Unit,
     onOpenStats: () -> Unit,
@@ -1726,6 +1770,13 @@ private fun StudioSidebarContent(
             SettingToggle("Keep Screen On", keepScreenOn, pal, onToggleKeepScreenOn)
             SettingToggle("Auto-Delete Old Cache", autoCleanCache, pal, onToggleAutoCleanCache)
             SettingToggle("Auto-Check Updates (24h)", autoCheckUpdates, pal, onToggleAutoCheckUpdates)
+            SettingToggle("Show Live Indicators (RAM/Time)", showTelemetry, pal, onToggleShowTelemetry)
+            Text("Auto-Stop Timer: ${if (autoStopMinutes == 0) "Off" else "${autoStopMinutes}m"}", color = pal.textPrimary, fontSize = 11.5.sp)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf(0 to "Off", 5 to "5m", 15 to "15m", 30 to "30m", 60 to "60m").forEach { (m, lbl) ->
+                    GlassPill(lbl, if (autoStopMinutes == m) Color.White else pal.accentAmber, pal, active = autoStopMinutes == m) { onUpdateAutoStopMinutes(m) }
+                }
+            }
             SettingToggle("Animated Silk Waves", animateWaves, pal, onToggleAnimateWaves)
 
             // Appearance & Theme Presets

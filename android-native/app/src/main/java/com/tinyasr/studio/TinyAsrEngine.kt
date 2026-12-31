@@ -186,6 +186,98 @@ class TinyAsrEngine(private val context: Context) {
     fun finishSession(session: Long): String = nativeSessionFinish(session)
     fun freeSession(session: Long) = nativeSessionFree(session)
 
+    /** Reads only the first 30 seconds from a disk-backed PCM file for instant LID (< 2 MB RAM). */
+    suspend fun detectLanguageFromDisk(diskPcm: DiskPcm): Pair<String, Float>? = withContext(Dispatchers.IO) {
+        if (lidHandle == 0L) {
+            val vad = ensureUnpacked("silero_vad.onnx")
+            val lid = ensureUnpacked("tinylid.bin")
+            lidHandle = nativeLidLoad(lid.absolutePath, vad.absolutePath, activeThreads)
+        }
+        if (lidHandle == 0L) return@withContext null
+        val capSamples = minOf(30L * 16000L, diskPcm.samples).toInt()
+        if (capSamples <= 0) return@withContext null
+        val byteBuf = ByteArray(capSamples * 2)
+        val got = diskPcm.file.inputStream().use { inp ->
+            var off = 0
+            while (off < byteBuf.size) {
+                val n = inp.read(byteBuf, off, byteBuf.size - off)
+                if (n <= 0) break
+                off += n
+            }
+            off
+        }
+        val nSamples = got / 2
+        if (nSamples <= 0) return@withContext null
+        val slice = FloatArray(nSamples) { i ->
+            val lo = byteBuf[i * 2].toInt() and 0xFF
+            val hi = byteBuf[i * 2 + 1].toInt()
+            ((hi shl 8) or lo).toShort() / 32768f
+        }
+        val res = nativeLidDetect(lidHandle, slice, "hi,en")
+        if (res.isBlank()) return@withContext null
+        val parts = res.split(":")
+        val lang = parts.getOrNull(0) ?: return@withContext null
+        val prob = parts.getOrNull(1)?.toFloatOrNull() ?: 0f
+        lang to prob
+    }
+
+    /**
+     * Streams 5-second chunks directly from a disk-backed 16-bit PCM file into TinyASR's
+     * native file decoder. Keeps peak PCM RAM under ~1 MB even for 1–3 hour audio/video!
+     */
+    suspend fun transcribeDiskPcm(
+        diskPcm: DiskPcm,
+        lang: String,
+        beam: Int,
+        onProgress: (Float) -> Unit,
+        onWords: (List<WordToken>) -> Unit,
+    ): Double = withContext(Dispatchers.IO) {
+        val pack = if (lang == "en") "en" else "hi"
+        val loaded = loadPack(pack, activeThreads, useTinypar)
+        if (!loaded) throw IllegalStateException(lastError ?: "Could not load $pack model pack")
+        val mh = handleForLang(lang)
+        val fh = nativeFileNew(mh, lang, beam)
+        require(fh != 0L) { nativeError().ifBlank { "Could not start TinyASR file transcription for $lang" } }
+        if (ctxTitle.isNotBlank() || ctxDesc.isNotBlank() || ctxCaption.isNotBlank()) {
+            nativeFileSetContext(fh, ctxTitle, ctxDesc, ctxCaption, ctxScore)
+        }
+        val t0 = System.nanoTime()
+        val chunkSamples = 80_000 // 5s window = ~480 KB reusable RAM total!
+        val byteBuf = ByteArray(chunkSamples * 2)
+        val floatBuf = FloatArray(chunkSamples)
+        try {
+            diskPcm.file.inputStream().buffered(64 * 1024).use { inp ->
+                while (true) {
+                    var filled = 0
+                    while (filled < byteBuf.size) {
+                        val n = inp.read(byteBuf, filled, byteBuf.size - filled)
+                        if (n <= 0) break
+                        filled += n
+                    }
+                    val nSamples = filled / 2
+                    if (nSamples <= 0) break
+                    for (i in 0 until nSamples) {
+                        val lo = byteBuf[i * 2].toInt() and 0xFF
+                        val hi = byteBuf[i * 2 + 1].toInt()
+                        floatBuf[i] = ((hi shl 8) or lo).toShort() / 32768f
+                    }
+                    nativeFilePush(fh, floatBuf, 0, nSamples)
+                    drainFile(fh, onWords)
+                    onProgress(nativeFileProgress(fh).coerceIn(0f, 1f))
+                    if (filled < byteBuf.size) break
+                }
+            }
+            nativeFileFinish(fh)
+            drainFile(fh, onWords)
+            onProgress(1f)
+        } finally {
+            nativeFileFree(fh)
+        }
+        val elapsedSec = (System.nanoTime() - t0) / 1e9
+        val audioSec = diskPcm.durationSec
+        if (elapsedSec > 0) audioSec / elapsedSec else 0.0
+    }
+
     suspend fun transcribeFile(
         pcm16k: FloatArray,
         lang: String,

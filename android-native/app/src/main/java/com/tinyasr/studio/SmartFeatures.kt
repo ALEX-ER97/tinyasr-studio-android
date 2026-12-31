@@ -144,11 +144,11 @@ object SmartFeatures {
             Regex("""डेढ़""") to "1.5",
             Regex("""ढाई""") to "2.5",
             Regex("""(\d+)\s*(परसेंट|प्रतिशत|percent)""", RegexOption.IGNORE_CASE) to "$1%",
-            Regex("""\s+डॉट\s+कॉम\b""") to ".com",
+            Regex("""\s+डॉट\s+कॉम(?=$|[\s.,!?।;:"'()\[\]{}<>])""") to ".com",
             Regex("""\s+dot\s+com\b""", RegexOption.IGNORE_CASE) to ".com",
-            Regex("""\s+डॉट\s+इन\b""") to ".in",
+            Regex("""\s+डॉट\s+इन(?=$|[\s.,!?।;:"'()\[\]{}<>])""") to ".in",
             Regex("""\s+dot\s+in\b""", RegexOption.IGNORE_CASE) to ".in",
-            Regex("""\s+डॉट\s+ओआरजी\b""") to ".org",
+            Regex("""\s+डॉट\s+ओआरजी(?=$|[\s.,!?।;:"'()\[\]{}<>])""") to ".org",
             Regex("""व्हाट्सएप""") to "WhatsApp",
             Regex("""इंस्टाग्राम""") to "Instagram",
             Regex("""यूट्यूब""") to "YouTube",
@@ -279,7 +279,7 @@ object SmartFeatures {
         val all = (DEFAULT_BANNED + customCsv.split(",").map { it.trim() }.filter { it.isNotEmpty() }).distinct()
         var out = text
         for (w in all) {
-            out = out.replace(Regex("""\b${Regex.escape(w)}\b""", RegexOption.IGNORE_CASE), mask)
+            out = out.replace(Regex("""(?<![\p{L}\p{N}_])${Regex.escape(w)}(?![\p{L}\p{N}_])""", RegexOption.IGNORE_CASE), mask)
         }
         return out
     }
@@ -336,14 +336,34 @@ object SmartFeatures {
         }
         canvas.drawText("“", 136f, 250f, qPaint)
 
-        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#F8FAFC"); textSize = 44f
+        val txt = quoteText.trim().take(320).ifBlank { "TinyASR Studio" }
+        val maxBodyWidth = size - 290
+        val maxBodyHeight = 560 // keeps safe gap above footer at y = size - 175
+        var bodySize = 44f
+        var bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#F8FAFC"); textSize = bodySize
         }
-        val txt = quoteText.trim().take(300).ifBlank { "TinyASR Studio" }
-        val layout = StaticLayout.Builder.obtain(txt, 0, txt.length, bodyPaint, size - 290)
+        var layout = StaticLayout.Builder.obtain(txt, 0, txt.length, bodyPaint, maxBodyWidth)
             .setAlignment(Layout.Alignment.ALIGN_NORMAL)
             .setLineSpacing(8f, 1.25f)
             .build()
+        while (layout.height > maxBodyHeight && bodySize > 24f) {
+            bodySize -= 4f
+            bodyPaint.textSize = bodySize
+            layout = StaticLayout.Builder.obtain(txt, 0, txt.length, bodyPaint, maxBodyWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(6f, 1.22f)
+                .build()
+        }
+        if (layout.height > maxBodyHeight) {
+            val maxLines = (maxBodyHeight / (bodySize * 1.35f)).toInt().coerceAtLeast(3)
+            layout = StaticLayout.Builder.obtain(txt, 0, txt.length, bodyPaint, maxBodyWidth)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(6f, 1.22f)
+                .setMaxLines(maxLines)
+                .setEllipsize(android.text.TextUtils.TruncateAt.END)
+                .build()
+        }
         canvas.save()
         canvas.translate(145f, 290f)
         layout.draw(canvas)

@@ -264,8 +264,10 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
                     break
                 remaining -= len(chunk)
 
-    def _parse_multipart(self) -> tuple[dict[str, str], dict[str, tuple[str, bytes]]]:
-        """Minimal zero-dependency multipart/form-data parser (Python 3.11+ safe)."""
+    def _parse_multipart_stream(self, tmpdir: str) -> tuple[dict[str, str], dict[str, tuple[str, Path]]]:
+        """True streaming zero-RAM-buffering multipart/form-data parser.
+        Streams uploaded files (even 300-500 MB videos) straight to disk in 1 MB chunks.
+        """
         ctype = self.headers.get("Content-Type", "")
         m = re.search(r'boundary=(?:"([^"]+)"|([^;\s]+))', ctype)
         if not m:
@@ -277,33 +279,155 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             length = 0
         if length <= 0 or length > 512 * 1024 * 1024:
             raise ValueError("Invalid upload size (max 512 MB)")
-        raw = self.rfile.read(length)
+
         delim = b"--" + boundary
-        parts = raw.split(delim)
+        tail_keep = len(delim) + 6
+        remaining = length
+        buf = bytearray()
+        eof = False
+
         fields: dict[str, str] = {}
-        files: dict[str, tuple[str, bytes]] = {}
-        for part in parts[1:]:
-            if part.startswith(b"--") or not part.strip():
-                continue
-            if part.startswith(b"\r\n"):
-                part = part[2:]
-            sep = part.find(b"\r\n\r\n")
-            if sep == -1:
-                continue
-            hdr_blob = part[:sep].decode("utf-8", "replace")
-            body = part[sep + 4:]
-            if body.endswith(b"\r\n"):
-                body = body[:-2]
-            nm = re.search(r'name="([^"]+)"', hdr_blob)
-            if not nm:
-                continue
-            name = nm.group(1)
-            fn = re.search(r'filename="([^"]*)"', hdr_blob)
-            if fn:
-                files[name] = (fn.group(1), body)
+        files: dict[str, tuple[str, Path]] = {}
+        cur_name: str | None = None
+        cur_is_file = False
+        cur_fname = ""
+        cur_fh = None
+        cur_fpath: Path | None = None
+        cur_field_buf = bytearray()
+        file_idx = 0
+        state = "preamble"  # preamble | headers | body | done
+
+        def read_more() -> None:
+            nonlocal remaining, eof
+            if remaining <= 0:
+                eof = True
+                return
+            chunk = self.rfile.read(min(1024 * 1024, remaining))
+            if not chunk:
+                eof = True
+                return
+            buf.extend(chunk)
+            remaining -= len(chunk)
+
+        def finish_part() -> None:
+            nonlocal cur_name, cur_is_file, cur_fname, cur_fh, cur_fpath
+            if cur_name is None:
+                return
+            if cur_is_file:
+                if cur_fh is not None:
+                    cur_fh.flush()
+                    cur_fh.close()
+                    cur_fh = None
+                if cur_fpath is not None:
+                    files[cur_name] = (cur_fname, cur_fpath)
+                    cur_fpath = None
             else:
-                fields[name] = body.decode("utf-8", "replace")
-        return fields, files
+                fields[cur_name] = bytes(cur_field_buf).decode("utf-8", "replace")
+                cur_field_buf.clear()
+            cur_name = None
+
+        try:
+            while state != "done":
+                if state == "preamble":
+                    if len(buf) <= tail_keep and not eof:
+                        read_more()
+                    idx = buf.find(delim)
+                    if idx >= 0:
+                        del buf[:idx + len(delim)]
+                        state = "after_delim"
+                    elif eof:
+                        break
+                    elif len(buf) > tail_keep:
+                        del buf[:-tail_keep]
+                elif state == "after_delim":
+                    if len(buf) < 4 and not eof:
+                        read_more()
+                    if buf.startswith(b"--"):
+                        state = "done"
+                    elif buf.startswith(b"\r\n"):
+                        del buf[:2]
+                        state = "headers"
+                    elif buf.startswith(b"\n"):
+                        del buf[:1]
+                        state = "headers"
+                    elif eof:
+                        state = "done"
+                    else:
+                        state = "headers"
+                elif state == "headers":
+                    sep = buf.find(b"\r\n\r\n")
+                    sep_len = 4
+                    if sep == -1:
+                        sep = buf.find(b"\n\n")
+                        sep_len = 2
+                    if sep == -1:
+                        if eof or len(buf) > 64 * 1024:
+                            state = "done"
+                            continue
+                        read_more()
+                        continue
+                    hdr_blob = bytes(buf[:sep]).decode("utf-8", "replace")
+                    del buf[:sep + sep_len]
+                    nm = re.search(r'name="([^"]+)"', hdr_blob)
+                    cur_name = nm.group(1) if nm else None
+                    fn = re.search(r'filename="([^"]*)"', hdr_blob)
+                    if fn and cur_name:
+                        cur_is_file = True
+                        cur_fname = fn.group(1)
+                        ext = Path(cur_fname).suffix.lower()
+                        if not ext or len(ext) > 10 or not ext[1:].isalnum():
+                            ext = ".bin"
+                        file_idx += 1
+                        cur_fpath = Path(tmpdir) / f"upload_{file_idx}{ext}"
+                        cur_fh = open(cur_fpath, "wb")
+                    else:
+                        cur_is_file = False
+                        cur_fname = ""
+                        cur_field_buf.clear()
+                    state = "body"
+                elif state == "body":
+                    if len(buf) <= tail_keep and not eof:
+                        read_more()
+                    idx = buf.find(delim)
+                    if idx >= 0:
+                        data = bytes(buf[:idx])
+                        if data.endswith(b"\r\n"):
+                            data = data[:-2]
+                        elif data.endswith(b"\n"):
+                            data = data[:-1]
+                        if cur_name:
+                            if cur_is_file and cur_fh is not None:
+                                cur_fh.write(data)
+                            elif not cur_is_file and len(cur_field_buf) + len(data) <= 8 * 1024 * 1024:
+                                cur_field_buf.extend(data)
+                        finish_part()
+                        del buf[:idx + len(delim)]
+                        state = "after_delim"
+                    elif eof:
+                        if cur_name:
+                            data = bytes(buf)
+                            if cur_is_file and cur_fh is not None:
+                                cur_fh.write(data)
+                            elif not cur_is_file and len(cur_field_buf) + len(data) <= 8 * 1024 * 1024:
+                                cur_field_buf.extend(data)
+                        finish_part()
+                        state = "done"
+                    elif len(buf) > tail_keep:
+                        flush_len = len(buf) - tail_keep
+                        chunk = bytes(buf[:flush_len])
+                        del buf[:flush_len]
+                        if cur_name:
+                            if cur_is_file and cur_fh is not None:
+                                cur_fh.write(chunk)
+                            elif not cur_is_file and len(cur_field_buf) + len(chunk) <= 8 * 1024 * 1024:
+                                cur_field_buf.extend(chunk)
+            return fields, files
+        finally:
+            if cur_fh is not None:
+                try:
+                    cur_fh.close()
+                except OSError:
+                    pass
 
     def _handle_zip(self) -> None:
         try:
@@ -366,7 +490,7 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             return
         tmpdir = tempfile.mkdtemp(prefix="tinyasr_burn_")
         try:
-            fields, files = self._parse_multipart()
+            fields, files = self._parse_multipart_stream(tmpdir)
             if "video" not in files:
                 self._send_json({"ok": False, "error": "Missing video upload"}, status=400)
                 return
@@ -374,14 +498,10 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             if not srt_text.strip():
                 self._send_json({"ok": False, "error": "Empty SRT subtitles"}, status=400)
                 return
-            orig_name, video_bytes = files["video"]
-            ext = Path(orig_name).suffix.lower()
-            if not ext or len(ext) > 10 or not ext[1:].isalnum():
-                ext = ".mp4"
-            in_name = "input" + ext
+            orig_name, in_path = files["video"]
+            in_name = in_path.name
             srt_name = "subs.srt"
             out_name = "output.mp4"
-            (Path(tmpdir) / in_name).write_bytes(video_bytes)
             (Path(tmpdir) / srt_name).write_text(srt_text, encoding="utf-8")
 
             # Safe subtitle style options from Settings (color, box/outline, position, font!)
@@ -450,7 +570,7 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             return
         tmpdir = tempfile.mkdtemp(prefix="tinyasr_trim_")
         try:
-            fields, files = self._parse_multipart()
+            fields, files = self._parse_multipart_stream(tmpdir)
             if "audio" not in files:
                 self._send_json({"ok": False, "error": "Missing audio/video upload"}, status=400)
                 return
@@ -460,13 +580,8 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             if end_sec is not None and end_sec <= start_sec:
                 self._send_json({"ok": False, "error": "End time must be greater than Start time"}, status=400)
                 return
-            orig_name, raw_bytes = files["audio"]
-            ext = Path(orig_name).suffix.lower()
-            if not ext or len(ext) > 10 or not ext[1:].isalnum():
-                ext = ".bin"
-            in_path = Path(tmpdir) / ("input" + ext)
+            orig_name, in_path = files["audio"]
             out_path = Path(tmpdir) / "trimmed.wav"
-            in_path.write_bytes(raw_bytes)
             cmd = [FFMPEG_PATH, "-y", "-ss", f"{start_sec:.3f}", "-i", str(in_path)]
             if end_sec is not None:
                 cmd += ["-t", f"{(end_sec - start_sec):.3f}"]
@@ -495,19 +610,14 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             return
         tmpdir = tempfile.mkdtemp(prefix="tinyasr_sil_")
         try:
-            fields, files = self._parse_multipart()
+            fields, files = self._parse_multipart_stream(tmpdir)
             if "audio" not in files:
                 self._send_json({"ok": False, "error": "Missing audio/video upload"}, status=400)
                 return
             stop_dur = max(0.2, min(5.0, float(fields.get("minSilence", "0.6") or "0.6")))
             thresh_db = max(-60, min(-15, int(fields.get("thresholdDb", "-38") or "-38")))
-            orig_name, raw_bytes = files["audio"]
-            ext = Path(orig_name).suffix.lower()
-            if not ext or len(ext) > 10 or not ext[1:].isalnum():
-                ext = ".bin"
-            in_path = Path(tmpdir) / ("input" + ext)
+            orig_name, in_path = files["audio"]
             out_path = Path(tmpdir) / "nosilence.wav"
-            in_path.write_bytes(raw_bytes)
             af = f"silenceremove=start_periods=1:start_threshold={thresh_db}dB:stop_periods=-1:stop_duration={stop_dur}:stop_threshold={thresh_db}dB"
             cmd = [FFMPEG_PATH, "-y", "-i", str(in_path), "-vn", "-af", af, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(out_path)]
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)

@@ -286,7 +286,7 @@
         </div>
 
         <!-- Offline Audio Trim / Clip Bar (Local FFmpeg) -->
-        <div class="cleanup-bar" id="trimBar" hidden>
+        <div class="inline-popover" id="trimBar" hidden>
           <span style="font-size:11.5px;font-weight:700;color:var(--c-cyan);">✂ Clip Range:</span>
           <input class="glass-input" id="trimStartInput" placeholder="Start (00:00)" value="00:00" style="width:98px;height:30px;font-size:11.5px;" />
           <input class="glass-input" id="trimEndInput" placeholder="End (01:00)" style="width:98px;height:30px;font-size:11.5px;" />
@@ -620,12 +620,49 @@
           <label class="toggle"><input type="checkbox" id="smWifiSync" /><span class="toggle-track"></span></label>
         </div>
         <div class="setting-row">
-          <div class="setting-label"><span>#16 Custom Banned Words (Safe Mask)</span><small>Comma-separated words masked with ***</small></div>
+          <div class="setting-label"><span>#11 YouTube Chapters Generator</span><small>Show/hide <code>📑 Ch.</code> button</small></div>
+          <label class="toggle"><input type="checkbox" id="smChapters" checked /><span class="toggle-track"></span></label>
         </div>
-        <input class="glass-input" id="smBannedWords" placeholder="word1, word2 (optional)" />
-        <div class="dock-group" style="margin-top:6px;">
+        <div class="setting-row">
+          <div class="setting-label"><span>#12 Speaker Turns (Dialogue A/B)</span><small>Show/hide <code>👥 Dialogue</code> button</small></div>
+          <label class="toggle"><input type="checkbox" id="smDialogue" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#13 SEO Tags &amp; Hashtags</span><small>Include hashtags inside Chapters modal</small></div>
+          <label class="toggle"><input type="checkbox" id="smHashtags" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#14 Offline Read-Aloud (TTS)</span><small>Show/hide <code>🔊 Read</code> button</small></div>
+          <label class="toggle"><input type="checkbox" id="smTts" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#15 PII / Privacy Redactor</span><small>Show/hide <code>🔒 Redact PII</code> button</small></div>
+          <label class="toggle"><input type="checkbox" id="smPii" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#16 Profanity / Safe Mask</span><small>Show/hide <code>🛡 Safe Mask</code> button</small></div>
+          <label class="toggle"><input type="checkbox" id="smProfanity" checked /><span class="toggle-track"></span></label>
+        </div>
+        <input class="glass-input" id="smBannedWords" placeholder="Custom banned words (comma separated, optional)" />
+        <div class="setting-row">
+          <div class="setting-label"><span>#17 Script Ratio Heatmap Bar</span><small>Show/hide HI / EN / Mix color bar</small></div>
+          <label class="toggle"><input type="checkbox" id="smHeatmap" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#18 Settings Backup / Restore (.JSON)</span><small>Show/hide Backup &amp; Restore buttons</small></div>
+          <label class="toggle"><input type="checkbox" id="smBackup" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="dock-group" id="smBackupGroup" style="margin-top:4px;">
           <button class="btn btn-sm btn-primary" id="btnBackupSettings">⬇ Backup Settings (.JSON)</button>
           <label class="btn btn-sm file-input-wrap">⬆ Restore (.JSON)<input type="file" id="restoreSettingsInput" accept=".json,application/json" style="display:none;" /></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#19 Quote Poster Card (.PNG)</span><small>Show/hide <code>🖼 Card</code> button</small></div>
+          <label class="toggle"><input type="checkbox" id="smQuoteCard" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>#20 Global Search (History + Batch)</span><small>Show/hide <code>🌐 Search</code> button</small></div>
+          <label class="toggle"><input type="checkbox" id="smGlobalSearch" checked /><span class="toggle-track"></span></label>
         </div>
       </div>
 

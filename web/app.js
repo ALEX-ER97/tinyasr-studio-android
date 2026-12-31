@@ -564,13 +564,48 @@ function syncSettingsUI() {
     $("smBilingualSrt").checked = !!sc.bilingualSrt;
     $("smOllama").checked = !!sc.ollama;
     $("smWifiSync").checked = !!sc.wifiSync;
+    $("smChapters").checked = sc.chapters !== false;
+    $("smDialogue").checked = sc.dialogue !== false;
+    $("smHashtags").checked = sc.hashtags !== false;
+    $("smTts").checked = sc.tts !== false;
+    $("smPii").checked = sc.pii !== false;
+    $("smProfanity").checked = sc.profanity !== false;
+    $("smHeatmap").checked = sc.heatmap !== false;
+    $("smBackup").checked = sc.backup !== false;
+    $("smQuoteCard").checked = sc.quoteCard !== false;
+    $("smGlobalSearch").checked = sc.globalSearch !== false;
     $("smBannedWords").value = sc.bannedWords || "";
+    applySmartVisibility();
   }
+}
+
+function applySmartVisibility() {
+  if (!window.TinySmart) return;
+  const sc = TinySmart.cfg;
+  $("btnSmartSummary").hidden = sc.autoSummary === false;
+  const showCh = sc.chapters !== false, showTags = sc.hashtags !== false;
+  $("btnChapters").hidden = !showCh && !showTags;
+  $("btnChapters").textContent = (showCh && showTags) ? "📑 Ch." : showCh ? "📑 Ch." : "# Tags";
+  $("btnSpeakerTurns").hidden = sc.dialogue === false;
+  $("btnReadAloud").hidden = sc.tts === false;
+  if (sc.tts === false && TinySmart.speaking) { TinySmart.stopSpeak(); $("btnReadAloud").textContent = "🔊 Read"; }
+  $("btnRedactPii").hidden = sc.pii === false;
+  $("btnMaskAbuse").hidden = sc.profanity === false;
+  $("smBannedWords").hidden = sc.profanity === false;
+  $("smBackupGroup").hidden = sc.backup === false;
+  $("btnQuoteCard").hidden = sc.quoteCard === false;
+  $("btnGlobalSearch").hidden = sc.globalSearch === false;
+  $("btnWifiSync").hidden = sc.wifiSync === false;
+  $("btnExpDualSrt").hidden = sc.bilingualSrt === false;
+  $("btnSilenceCut").hidden = sc.silenceCut === false;
+  $("btnOllamaProof").hidden = sc.ollama === false;
+  updateScriptHeatmap();
 }
 
 function updateScriptHeatmap() {
   const wrap = $("scriptHeatmapWrap"), bar = $("scriptHeatmapBar");
   if (!wrap || !bar || !window.TinySmart) return;
+  if (TinySmart.cfg.heatmap === false) { wrap.hidden = true; return; }
   const txt = fullPlainText();
   if (!txt || txt.trim().length < 15) { wrap.hidden = true; return; }
   const bins = TinySmart.computeScriptHeatmap(txt, 24);
@@ -1858,8 +1893,8 @@ function applyEditText(newText, msg = null) {
 function removeFillers() {
   let t = fullPlainText();
   if (!t) return;
-  const rx = /\b(um+|uh+|er+m?|ah+)\b[,.]?|\s*(मतलब|अच्छा जी|तो मतलब|हाँ मतलब)\s*/gi;
-  t = t.replace(rx, " ").replace(/[ \t]{2,}/g, " ").replace(/\s+([.,!?।])/g, "$1").trim();
+  const rx = /(^|[^\p{L}\p{N}_])(?:um+|uh+|er+m?|ah+|हाँ\s+मतलब|तो\s+मतलब|अच्छा\s+जी|मतलब)(?=$|[^\p{L}\p{N}_])[,.]?/giu;
+  t = t.replace(rx, "$1 ").replace(/[ \t]{2,}/g, " ").replace(/\s+([.,!?।])/g, "$1").trim();
   applyEditText(t, "Fillers removed!");
 }
 function fixPunctuationSpacing() {
@@ -2089,6 +2124,7 @@ function removeLoadedMedia() {
 
 function clearTranscript(showToastMsg = true) {
   if (recording?.rec) recording.rec.cleared = true;
+  if (window.TinySmart?.speaking) { TinySmart.stopSpeak(); const rb = $("btnReadAloud"); if (rb) rb.textContent = "🔊 Read"; }
   openedBatchId = null; updateBatchReturnBanner();
   paraSrc.forEach(u => { if (u && u.startsWith("blob:") && u !== $("player").src) URL.revokeObjectURL(u); });
   paras = [[]]; paraSrc = [null]; openW = []; tail = []; editedText = null; editUndo = []; editRedo = [];
@@ -2332,8 +2368,9 @@ function bindEvents() {
     if (!list.length) { toast("Enter comma-separated words first"); return; }
     let txt = fullPlainText(); pushUndoSnapshot(txt);
     for (const w of list) {
-      const re = new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
-      txt = txt.replace(re, "");
+      const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(^|[^\\p{L}\\p{N}_])(${esc})(?=$|[^\\p{L}\\p{N}_])`, "giu");
+      txt = txt.replace(re, "$1");
     }
     editedText = txt.replace(/[ \t]{2,}/g, " ").trim();
     transcriptView = "edit"; syncViewBtns(); renderTranscript(); toast(`Removed ${list.length} custom word(s)!`);
@@ -2431,8 +2468,16 @@ function bindEvents() {
   if (window.TinySmart) {
     [["smAutoDetect","autoDetect"],["smVoiceCmd","voiceCmd"],["smAutoSummary","autoSummary"],
      ["smSilenceCut","silenceCut"],["smAutoName","autoName"],["smNumFormat","numFormat"],
-     ["smBilingualSrt","bilingualSrt"],["smOllama","ollama"],["smWifiSync","wifiSync"]].forEach(([id, key]) => {
-      $(id).addEventListener("change", e => { TinySmart.setFlag(key, e.target.checked); toast(`SMART: ${key} ${e.target.checked ? "ON" : "OFF"}`); });
+     ["smBilingualSrt","bilingualSrt"],["smOllama","ollama"],["smWifiSync","wifiSync"],
+     ["smChapters","chapters"],["smDialogue","dialogue"],["smHashtags","hashtags"],
+     ["smTts","tts"],["smPii","pii"],["smProfanity","profanity"],
+     ["smHeatmap","heatmap"],["smBackup","backup"],["smQuoteCard","quoteCard"],
+     ["smGlobalSearch","globalSearch"]].forEach(([id, key]) => {
+      $(id).addEventListener("change", e => {
+        TinySmart.setFlag(key, e.target.checked);
+        applySmartVisibility();
+        toast(`SMART: ${key} ${e.target.checked ? "ON" : "OFF"}`);
+      });
     });
     $("btnRunBench").addEventListener("click", () => {
       const r = TinySmart.runBenchmark();
@@ -2524,9 +2569,17 @@ function bindEvents() {
     // #11–#20 Smart Feature Handlers
     let lastChaptersText = "";
     $("btnChapters").addEventListener("click", () => {
-      const ch = TinySmart.generateChapters(paras.flat(), fmtSrtTime);
-      const tags = TinySmart.generateHashtags(fullPlainText());
-      lastChaptersText = `YouTube Chapters:\n${ch}\n\nHashtags / Tags:\n${tags}`;
+      const showCh = TinySmart.cfg.chapters !== false, showTags = TinySmart.cfg.hashtags !== false;
+      const parts = [];
+      if (showCh) {
+        parts.push(`YouTube Chapters:\n${TinySmart.generateChapters(paras.flat(), fmtSrtTime)}`);
+      }
+      if (showTags) {
+        parts.push(`Hashtags / Tags:\n${TinySmart.generateHashtags(fullPlainText())}`);
+      }
+      const h2 = $("chaptersModal").querySelector("h2");
+      if (h2) h2.textContent = (showCh && showTags) ? "📑 YouTube Chapters & Hashtags" : showCh ? "📑 YouTube Chapters" : "# Hashtags & Tags";
+      lastChaptersText = parts.join("\n\n");
       $("chaptersBody").textContent = lastChaptersText;
       $("chaptersModal").classList.add("open");
     });
@@ -2621,7 +2674,10 @@ function bindEvents() {
         if (Array.isArray(b.dictionary)) saveDictionary(b.dictionary);
         if (Array.isArray(b.profiles)) saveProfiles(b.profiles);
         if (Array.isArray(b.bookmarks)) { bookmarks = b.bookmarks; renderBookmarksStrip(); }
-        syncSettingsUI(); toast("All settings restored!");
+        syncSettingsUI(); applyAppearance(); renderDictionaryRules(); renderContextProfiles();
+        sendContextToWorker(); drawWaveMeshFrame(waveTime);
+        if (settings.orbs) startWaveMesh(); else stopWaveMesh();
+        toast("All settings restored!");
       } catch (err) { toast("Restore failed: " + err.message); }
     });
   }

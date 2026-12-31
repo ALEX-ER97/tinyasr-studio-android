@@ -84,7 +84,7 @@ object PdfHelper {
 
             var y = margin
             if (pageNum == 1) {
-                canvas.drawText(title.ifBlank { "TinyASR Studio Transcript" }, margin, y + 18f, titlePaint)
+                canvas.drawText(title.ifBlank { "TinyASR Studio Transcript" }.take(56), margin, y + 18f, titlePaint)
                 y += 30f
                 val durStr = if (durationSec > 0.1) " · %.1fs".format(durationSec) else ""
                 canvas.drawText("Language: $lang$durStr · $dateStr · 100% Offline", margin, y + 10f, metaPaint)

@@ -65,8 +65,12 @@ class MainActivity : ComponentActivity() {
     private lateinit var engine: TinyAsrEngine
     private lateinit var prefs: StudioPrefs
     private var lastPcm: FloatArray? = null
+    private var lastDiskPcm: DiskPcm? = null
     private var lastWavFile: File? = null
     private var lastMediaUri: Uri? = null
+    private var isTranscribingFile = false
+    private var activePcmPath: String? = null
+    private var pcmSeq = 0
     private var mediaPlayer: MediaPlayer? = null
     private var playerTicker: Job? = null
     private var recordJob: Job? = null
@@ -106,6 +110,7 @@ class MainActivity : ComponentActivity() {
     private var smPcUrl = mutableStateOf("")
     private var smBannedWords = mutableStateOf("")
     private var showTelemetry = mutableStateOf(true)
+    private val smartExtraFlags = mutableStateMapOf<String, Boolean>()
     private var telRamText = mutableStateOf("RAM —")
     private var telTimeText = mutableStateOf("Time —")
     private var telWpmText = mutableStateOf("0w · — WPM")
@@ -334,6 +339,7 @@ class MainActivity : ComponentActivity() {
         smPcUrl.value = prefs.smPcUrl
         smBannedWords.value = prefs.smBannedWords
         showTelemetry.value = prefs.showTelemetry
+        smartExtraFlags.clear(); smartExtraFlags.putAll(prefs.getSmartExtraMap())
         srtChars.value = prefs.srtChars
         copyFormat.value = prefs.copyFormat
         ctxTitle.value = prefs.ctxTitle
@@ -538,6 +544,15 @@ class MainActivity : ComponentActivity() {
                 onUpdateSmBannedWords = { smBannedWords.value = it; prefs.smBannedWords = it },
                 showTelemetry = showTelemetry.value,
                 onToggleShowTelemetry = { showTelemetry.value = it; prefs.showTelemetry = it; if (it) updateAndroidTelemetry() },
+                smartExtraFlags = smartExtraFlags.toMap(),
+                onToggleSmartExtraFlag = { k, v ->
+                    smartExtraFlags[k] = v
+                    prefs.setSmartExtraFlag(k, v)
+                    if (k == "tts" && !v) {
+                        try { tts?.stop() } catch (_: Throwable) {}
+                        isSpeaking.value = false
+                    }
+                },
                 telRamText = telRamText.value,
                 telTimeText = telTimeText.value,
                 telWpmText = telWpmText.value,
@@ -618,12 +633,23 @@ class MainActivity : ComponentActivity() {
                 onToggleRecord = { toggleRecord() },
                 onToggleRecPause = { toggleRecPauseInternal() },
                 onPickFile = { filePicker.launch(arrayOf("audio/*", "video/*")) },
-                onRerun = { lastPcm?.let { transcribePcm(it) } },
+                onRerun = {
+                    val dp = lastDiskPcm
+                    val pcm = lastPcm
+                    val uri = lastMediaUri
+                    when {
+                        dp != null && dp.file.exists() -> transcribeDiskPcm(dp)
+                        pcm != null -> transcribePcm(pcm)
+                        uri != null -> handlePickedFile(uri)
+                        else -> toast("No audio loaded")
+                    }
+                },
                 onRemoveMedia = { removeMedia() },
                 onSaveWav = { lastWavFile?.let { shareFileTextOrInfo(it) } },
                 hasWav = hasWav.value,
                 hasMedia = hasMedia.value,
                 onClear = {
+                    try { tts?.stop() } catch (_: Throwable) {}; isSpeaking.value = false
                     words.clear(); transcriptText.value = ""; undoStack.clear(); redoStack.clear()
                     speedRtf.value = null; lidBadge.value = null; progress.value = 0f; openedBatchId = null
                     if (!hasMedia.value) durationSec.value = 0.0
@@ -772,8 +798,10 @@ class MainActivity : ComponentActivity() {
                 },
                 onOpenBatch = { id ->
                     batchEntries.find { it.id == id }?.let { e ->
+                        try { tts?.stop() } catch (_: Throwable) {}; isSpeaking.value = false
                         openedBatchId = id
-                        lastPcm = null; lastWavFile = null; hasWav.value = false; hasMedia.value = e.uri != null
+                        progress.value = 0f
+                        lastPcm = null; deleteLastDiskPcm(); lastWavFile = null; hasWav.value = false; hasMedia.value = e.uri != null
                         words.clear(); words.addAll(e.words); transcriptText.value = e.text
                         speedRtf.value = e.speedRtf
                         lidBadge.value = e.detectedLang.takeIf { it.isNotBlank() }?.uppercase()
@@ -784,11 +812,16 @@ class MainActivity : ComponentActivity() {
                             durationSec.value = playerDurSec.value
                             lifecycleScope.launch {
                                 try {
-                                    val pcm = AudioHelper.decodeUriTo16kMono(this@MainActivity, u)
-                                    if (openedBatchId == id) {
-                                        lastPcm = pcm
-                                        durationSec.value = pcm.size / 16000.0
-                                        waveform.value = AudioHelper.computeRmsPeaks(pcm, 44)
+                                    val mySeq = ++pcmSeq
+                                    val tmpPcm = File(cacheDir, "tinyasr_pcm_studio_$mySeq.i16")
+                                    val dp = AudioHelper.decodeUriToDiskPcm(this@MainActivity, u, tmpPcm)
+                                    if (openedBatchId == id && mySeq == pcmSeq) {
+                                        deleteLastDiskPcm()
+                                        lastDiskPcm = dp
+                                        durationSec.value = dp.durationSec
+                                        waveform.value = dp.peaks
+                                    } else {
+                                        tmpPcm.delete()
                                     }
                                 } catch (_: Throwable) {}
                             }
@@ -1053,18 +1086,30 @@ class MainActivity : ComponentActivity() {
                 }
                 val u = e.uri ?: continue
                 e.status = "running"; e.progress = 0f; e.error = null; syncBatchUi()
+                val batchPcmFile = File(cacheDir, "tinyasr_pcm_batch.i16")
                 try {
-                    val pcm = AudioHelper.decodeUriTo16kMono(this@MainActivity, u)
+                    val dp = AudioHelper.decodeUriToDiskPcm(this@MainActivity, u, batchPcmFile)
                     val chosen = if (e.langOverride == "auto") {
-                        val det = engine.detectLanguage(pcm)
+                        val det = engine.detectLanguageFromDisk(dp)
                         if (det?.first == "en") "en" else autoHiScript.value
                     } else e.langOverride
                     e.detectedLang = chosen
                     val collected = mutableListOf<WordToken>()
                     val bt0 = System.nanoTime()
-                    val rtf = engine.transcribeFile(
-                        pcm16k = pcm, lang = chosen, beam = beam.value,
-                        onProgress = { p -> e.progress = p; runOnUiThread { syncBatchUi() } },
+                    var lastBatchUiMs = 0L
+                    var lastBatchPct = -1
+                    val rtf = engine.transcribeDiskPcm(
+                        diskPcm = dp, lang = chosen, beam = beam.value,
+                        onProgress = { p ->
+                            e.progress = p
+                            val nowMs = android.os.SystemClock.elapsedRealtime()
+                            val pct = (p * 100f).toInt()
+                            if (pct >= 100 || (pct != lastBatchPct && nowMs - lastBatchUiMs >= 120L)) {
+                                lastBatchUiMs = nowMs
+                                lastBatchPct = pct
+                                runOnUiThread { syncBatchUi() }
+                            }
+                        },
                         onWords = { collected.addAll(it) },
                     )
                     e.elapsedSec = (System.nanoTime() - bt0) / 1e9
@@ -1083,6 +1128,8 @@ class MainActivity : ComponentActivity() {
                     }
                 } catch (ex: Throwable) {
                     e.status = "error"; e.error = ex.message ?: "Failed"
+                } finally {
+                    try { batchPcmFile.delete() } catch (_: Throwable) {}
                 }
                 syncPackBadges(); syncBatchUi()
             }
@@ -1223,6 +1270,7 @@ class MainActivity : ComponentActivity() {
                     } catch (_: Throwable) {}
                     val peaks = AudioHelper.computeRmsPeaks(arr, 44)
                     withContext(Dispatchers.Main) {
+                        deleteLastDiskPcm()
                         hasMedia.value = true; hasWav.value = lastWavFile != null
                         durationSec.value = arr.size / 16000.0; waveform.value = peaks
                         lastWavFile?.let { setupMediaPlayer(Uri.fromFile(it)) }
@@ -1280,8 +1328,17 @@ class MainActivity : ComponentActivity() {
         } catch (_: Throwable) {}
     }
 
+    private fun deleteLastDiskPcm() {
+        val old = lastDiskPcm?.file
+        lastDiskPcm = null
+        if (old != null && old.absolutePath != activePcmPath) {
+            try { if (old.exists()) old.delete() } catch (_: Throwable) {}
+        }
+    }
+
     private fun handlePickedFile(uri: Uri) {
         openedBatchId = null
+        val mySeq = ++pcmSeq
         lifecycleScope.launch {
             val dt0 = System.nanoTime()
             val decodeTicker = lifecycleScope.launch {
@@ -1292,25 +1349,103 @@ class MainActivity : ComponentActivity() {
                     delay(500)
                 }
             }
+            val tmpPcm = File(cacheDir, "tinyasr_pcm_studio_$mySeq.i16")
             try {
-                status.value = "Decoding audio…"; progress.value = 0.04f; telVadState.value = "pause"
-                val pcm = AudioHelper.decodeUriTo16kMono(this@MainActivity, uri)
+                status.value = "Decoding audio (low-RAM)…"; progress.value = 0.04f; telVadState.value = "pause"
+                val dp = AudioHelper.decodeUriToDiskPcm(this@MainActivity, uri, tmpPcm)
                 decodeTicker.cancel()
+                if (mySeq != pcmSeq) {
+                    try { tmpPcm.delete() } catch (_: Throwable) {}
+                    return@launch
+                }
                 lastDecodeSec = (System.nanoTime() - dt0) / 1e9
-                lastPcm = pcm; lastWavFile = null; hasWav.value = false; hasMedia.value = true
-                durationSec.value = pcm.size / 16000.0
-                waveform.value = AudioHelper.computeRmsPeaks(pcm, 44)
+                deleteLastDiskPcm()
+                lastPcm = null; lastDiskPcm = dp; lastWavFile = null; hasWav.value = false; hasMedia.value = true
+                durationSec.value = dp.durationSec
+                waveform.value = dp.peaks
                 setupMediaPlayer(uri)
-                transcribePcm(pcm)
+                transcribeDiskPcm(dp)
             } catch (e: Throwable) {
                 decodeTicker.cancel()
-                status.value = "Decode error: ${e.message}"; progress.value = 0f; telVadState.value = "idle"
+                try { tmpPcm.delete() } catch (_: Throwable) {}
+                if (mySeq == pcmSeq) {
+                    status.value = "Decode error: ${e.message}"; progress.value = 0f; telVadState.value = "idle"
+                }
+            }
+        }
+    }
+
+    private fun transcribeDiskPcm(dp: DiskPcm) {
+        if (isTranscribingFile) { toast("Already transcribing a file"); return }
+        lifecycleScope.launch {
+            isTranscribingFile = true
+            activePcmPath = dp.file.absolutePath
+            try {
+                words.clear(); transcriptText.value = ""; lidBadge.value = null
+                val audioSec = dp.durationSec
+                val chosenLang = if (langMode.value == "auto") {
+                    status.value = "Detecting Hindi / English…"
+                    val det = engine.detectLanguageFromDisk(dp)
+                    syncPackBadges()
+                    if (det != null) {
+                        val pct = (det.second * 100).toInt()
+                        lidBadge.value = "${det.first.uppercase()} $pct%"
+                        if (det.first == "en") "en" else autoHiScript.value
+                    } else autoHiScript.value
+                } else langMode.value
+                status.value = "Transcribing ($chosenLang · ${threads.value}T · B${beam.value})…"
+                val t0 = System.nanoTime()
+                telVadState.value = "pause"
+                val rtf = engine.transcribeDiskPcm(
+                    diskPcm = dp, lang = chosenLang, beam = beam.value,
+                    onProgress = { p ->
+                        progress.value = p
+                        val pct = (p * 100f).toInt().coerceIn(0, 100)
+                        val el = (System.nanoTime() - t0) / 1e9
+                        val eta = if (p > 0.04f) el * (1f - p) / p else 0.0
+                        val liveRtf = if (el > 0.2) (audioSec * p) / el else 0.0
+                        val etaTxt = if (eta > 0.2) " · ETA ~%.0fs".format(eta) else ""
+                        runOnUiThread {
+                            if (liveRtf > 0) speedRtf.value = liveRtf
+                            status.value = "Transcribing $pct% · %.1fs$etaTxt".format(el)
+                            telTimeText.value = "$pct% · %.1fs$etaTxt".format(el)
+                        }
+                    },
+                    onWords = { newWs ->
+                        runOnUiThread {
+                            words.addAll(newWs)
+                            transcriptText.value = ExportHelper.wordsToText(words)
+                            if (prefs.autoDraft) prefs.draftText = transcriptText.value
+                        }
+                    },
+                )
+                val asrSec = (System.nanoTime() - t0) / 1e9
+                val totalSec = lastDecodeSec + asrSec
+                syncPackBadges()
+                if (dictionaryRules.isNotEmpty()) {
+                    transcriptText.value = ExportHelper.applyDictionary(transcriptText.value, dictionaryRules)
+                }
+                if (smVoiceCmd.value) transcriptText.value = SmartFeatures.applyVoiceCommands(transcriptText.value)
+                if (smNumFormat.value) transcriptText.value = SmartFeatures.formatNumbersUrls(transcriptText.value)
+                speedRtf.value = rtf
+                telTimeText.value = if (lastDecodeSec > 0.05) "Dec %.1fs · ASR %.1fs · Tot %.1fs".format(lastDecodeSec, asrSec, totalSec) else "Took %.1fs".format(asrSec)
+                status.value = "Done ($chosenLang) · %.1f× RT · %.1fs took".format(rtf, totalSec)
+                progress.value = 0f; telVadState.value = "idle"; lastDecodeSec = 0.0
+            } catch (e: Throwable) {
+                status.value = "Error: ${e.message}"; progress.value = 0f; telVadState.value = "idle"
+            } finally {
+                isTranscribingFile = false
+                activePcmPath = null
+                if (lastDiskPcm?.file?.absolutePath != dp.file.absolutePath) {
+                    try { if (dp.file.exists()) dp.file.delete() } catch (_: Throwable) {}
+                }
             }
         }
     }
 
     private fun transcribePcm(pcm: FloatArray) {
         lifecycleScope.launch {
+            isTranscribingFile = true
             try {
                 words.clear(); transcriptText.value = ""; lidBadge.value = null
                 val audioSec = pcm.size / 16000.0
@@ -1363,12 +1498,14 @@ class MainActivity : ComponentActivity() {
                 status.value = "Done ($chosenLang) · %.1f× RT · %.1fs took".format(rtf, totalSec)
                 progress.value = 0f; telVadState.value = "idle"; lastDecodeSec = 0.0
             } catch (e: Throwable) { status.value = "Error: ${e.message}"; progress.value = 0f; telVadState.value = "idle" }
+            finally { isTranscribingFile = false }
         }
     }
 
     private fun removeMedia() {
         releasePlayer()
         openedBatchId = null
+        deleteLastDiskPcm()
         lastPcm = null; lastWavFile = null; lastMediaUri = null
         hasMedia.value = false; hasWav.value = false; durationSec.value = 0.0; progress.value = 0f
         lidBadge.value = null; waveform.value = List(44) { 0.1f }
@@ -1486,6 +1623,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun speakNow(txt: String) {
+        if (smartExtraFlags["tts"] == false) { isSpeaking.value = false; return }
         val loc = if (txt.any { it in '\u0900'..'\u097F' }) java.util.Locale("hi", "IN") else java.util.Locale.ENGLISH
         try {
             tts?.language = loc
@@ -1524,12 +1662,24 @@ class MainActivity : ComponentActivity() {
                 .put("themePreset", themePreset.value)
                 .put("isDark", isDark.value)
                 .put("langMode", langMode.value)
+                .put("autoHiScript", autoHiScript.value)
                 .put("beam", beam.value)
                 .put("threads", threads.value)
                 .put("lowCpu", lowCpu.value)
                 .put("tinypar", tinypar.value)
+                .put("silencePause", silencePause.value)
+                .put("autoDraft", autoDraft.value)
+                .put("keepScreenOn", keepScreenOn.value)
+                .put("autoScroll", autoScroll.value)
+                .put("autoCleanCache", autoCleanCache.value)
+                .put("autoCheckUpdates", autoCheckUpdates.value)
                 .put("autoStopMinutes", autoStopMinutes.value)
                 .put("srtChars", srtChars.value)
+                .put("srtDur", prefs.srtDur.toDouble())
+                .put("fontSize", fontSize.value.toDouble())
+                .put("glassAlpha", glassAlpha.value.toDouble())
+                .put("animateWaves", animateWaves.value)
+                .put("copyFormat", copyFormat.value)
                 .put("customFillers", customFillers.value)
                 .put("smAutoDetect", smAutoDetect.value)
                 .put("smAutoSummary", smAutoSummary.value)
@@ -1542,6 +1692,9 @@ class MainActivity : ComponentActivity() {
                 .put("smWifiSync", smWifiSync.value)
                 .put("showTelemetry", showTelemetry.value)
                 .put("smPcUrl", smPcUrl.value)
+                .put("smartExtraFlags", org.json.JSONObject().apply {
+                    smartExtraFlags.forEach { (k, v) -> put(k, v) }
+                })
                 .put("dictionary", org.json.JSONArray().apply { dictionaryRules.forEach { put(org.json.JSONObject().put("from", it.from).put("to", it.to)) } })
                 .put("profiles", org.json.JSONArray().apply { profiles.forEach { put(org.json.JSONObject().put("name", it.name).put("title", it.title).put("desc", it.desc).put("caption", it.caption).put("score", it.score.toDouble())) } })
             pendingSaveBytes = null
@@ -1557,13 +1710,30 @@ class MainActivity : ComponentActivity() {
             if (o.has("themePreset")) { themePreset.value = o.getString("themePreset"); prefs.themePreset = themePreset.value }
             if (o.has("isDark")) { isDark.value = o.getBoolean("isDark"); prefs.isDark = isDark.value }
             if (o.has("langMode")) { langMode.value = o.getString("langMode"); prefs.langMode = langMode.value }
+            if (o.has("autoHiScript")) { autoHiScript.value = o.getString("autoHiScript"); prefs.autoHiScript = autoHiScript.value }
             if (o.has("beam")) { beam.value = o.getInt("beam"); prefs.beam = beam.value }
-            if (o.has("threads")) { threads.value = o.getInt("threads"); prefs.threads = threads.value }
+            if (o.has("threads")) { threads.value = o.getInt("threads"); prefs.threads = threads.value; engine.setThreads(threads.value) }
             if (o.has("lowCpu")) { lowCpu.value = o.getBoolean("lowCpu"); prefs.lowCpu = lowCpu.value }
             if (o.has("tinypar")) { tinypar.value = o.getBoolean("tinypar"); prefs.tinypar = tinypar.value }
+            if (o.has("silencePause")) { silencePause.value = o.getBoolean("silencePause"); prefs.silencePause = silencePause.value }
+            if (o.has("autoDraft")) { autoDraft.value = o.getBoolean("autoDraft"); prefs.autoDraft = autoDraft.value }
+            if (o.has("keepScreenOn")) { keepScreenOn.value = o.getBoolean("keepScreenOn"); prefs.keepScreenOn = keepScreenOn.value; applyKeepScreenOn(keepScreenOn.value) }
+            if (o.has("autoScroll")) { autoScroll.value = o.getBoolean("autoScroll"); prefs.autoScroll = autoScroll.value }
+            if (o.has("autoCleanCache")) { autoCleanCache.value = o.getBoolean("autoCleanCache"); prefs.autoCleanCache = autoCleanCache.value }
+            if (o.has("autoCheckUpdates")) { autoCheckUpdates.value = o.getBoolean("autoCheckUpdates"); prefs.autoCheckUpdates = autoCheckUpdates.value }
             if (o.has("autoStopMinutes")) { autoStopMinutes.value = o.getInt("autoStopMinutes"); prefs.autoStopMinutes = autoStopMinutes.value }
             if (o.has("srtChars")) { srtChars.value = o.getInt("srtChars"); prefs.srtChars = srtChars.value }
+            if (o.has("srtDur")) { prefs.srtDur = o.getDouble("srtDur").toFloat() }
+            if (o.has("fontSize")) { fontSize.value = o.getDouble("fontSize").toFloat().coerceIn(12f, 28f); prefs.fontSize = fontSize.value }
+            if (o.has("glassAlpha")) { glassAlpha.value = o.getDouble("glassAlpha").toFloat().coerceIn(0.04f, 0.40f); prefs.glassAlpha = glassAlpha.value }
+            if (o.has("animateWaves")) { animateWaves.value = o.getBoolean("animateWaves"); prefs.animateWaves = animateWaves.value }
+            if (o.has("copyFormat")) { copyFormat.value = o.getString("copyFormat"); prefs.copyFormat = copyFormat.value }
             if (o.has("customFillers")) { customFillers.value = o.getString("customFillers"); prefs.customFillers = customFillers.value }
+            if (o.has("smAppLock")) {
+                val wantLock = o.getBoolean("smAppLock")
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                if (!wantLock || km.isDeviceSecure) { smAppLock.value = wantLock; prefs.smAppLock = wantLock }
+            }
             if (o.has("smAutoDetect")) { smAutoDetect.value = o.getBoolean("smAutoDetect"); prefs.smAutoDetect = smAutoDetect.value }
             if (o.has("smAutoSummary")) { smAutoSummary.value = o.getBoolean("smAutoSummary"); prefs.smAutoSummary = smAutoSummary.value }
             if (o.has("smAutoName")) { smAutoName.value = o.getBoolean("smAutoName"); prefs.smAutoName = smAutoName.value }
@@ -1574,6 +1744,15 @@ class MainActivity : ComponentActivity() {
             if (o.has("showTelemetry")) { showTelemetry.value = o.getBoolean("showTelemetry"); prefs.showTelemetry = showTelemetry.value }
             if (o.has("smBannedWords")) { smBannedWords.value = o.getString("smBannedWords"); prefs.smBannedWords = smBannedWords.value }
             if (o.has("smPcUrl")) { smPcUrl.value = o.getString("smPcUrl"); prefs.smPcUrl = smPcUrl.value }
+            o.optJSONObject("smartExtraFlags")?.let { sfObj ->
+                val keys = sfObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = sfObj.optBoolean(k, true)
+                    smartExtraFlags[k] = v
+                    prefs.setSmartExtraFlag(k, v)
+                }
+            }
             o.optJSONArray("dictionary")?.let { arr ->
                 dictionaryRules.clear()
                 for (i in 0 until arr.length()) { val r = arr.getJSONObject(i); dictionaryRules.add(DictionaryRule(r.getString("from"), r.optString("to"))) }
@@ -1591,9 +1770,30 @@ class MainActivity : ComponentActivity() {
         } catch (e: Throwable) { toast("Restore error: ${e.message}") }
     }
 
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            // Release optional in-memory PCM copy if audio is backed on disk (zero data loss!)
+            if (lastDiskPcm != null || lastWavFile != null || lastMediaUri != null) {
+                lastPcm = null
+            }
+            while (undoStack.size > 10) undoStack.removeAt(0)
+            while (redoStack.size > 10) redoStack.removeAt(0)
+        }
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL &&
+            !isRecording.value && !batchRunning.value && !isTranscribingFile
+        ) {
+            engine.freeRam()
+            syncPackBadges()
+        }
+    }
+
     override fun onDestroy() {
         isRecording.value = false
         recordJob?.cancel()
+        deleteLastDiskPcm()
+        try { File(cacheDir, "tinyasr_pcm_batch.i16").delete() } catch (_: Throwable) {}
         try { tts?.stop(); tts?.shutdown() } catch (_: Throwable) {}
         try { unregisterReceiver(stopRecReceiver) } catch (_: Throwable) {}
         releasePlayer()

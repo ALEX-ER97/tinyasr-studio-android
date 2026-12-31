@@ -166,8 +166,12 @@ object ExportHelper {
     }
 
     fun removeFillers(text: String): String =
-        text.replace(Regex("""\b(um+|uh+|erm?|ah+)\b[,.]?|\s*(मतलब|अच्छा जी|तो मतलब)\s*""", RegexOption.IGNORE_CASE), " ")
+        text.replace(
+            Regex("""(?<![\p{L}\p{N}_])(?:um+|uh+|erm?|ah+|तो\s+मतलब|अच्छा\s+जी|मतलब)(?![\p{L}\p{N}_])[,.]?""", RegexOption.IGNORE_CASE),
+            " ",
+        )
             .replace(Regex("""[ \t]{2,}"""), " ")
+            .replace(Regex("""\s+([.,!?।])"""), "$1")
             .trim()
 
     fun fixPunctuationSpacing(text: String): String =
@@ -185,7 +189,7 @@ object ExportHelper {
     fun removeCustomWords(text: String, csv: String): String {
         var out = text
         csv.split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { w ->
-            out = out.replace(Regex("""\b${Regex.escape(w)}\b""", RegexOption.IGNORE_CASE), "")
+            out = out.replace(Regex("""(?<![\p{L}\p{N}_])${Regex.escape(w)}(?![\p{L}\p{N}_])""", RegexOption.IGNORE_CASE), "")
         }
         return out.replace(Regex("""[ \t]{2,}"""), " ").trim()
     }

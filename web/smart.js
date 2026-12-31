@@ -15,6 +15,16 @@
     ollama: false,
     ollamaModel: "",
     wifiSync: false,
+    chapters: true,
+    dialogue: true,
+    hashtags: true,
+    tts: true,
+    pii: true,
+    profanity: true,
+    heatmap: true,
+    backup: true,
+    quoteCard: true,
+    globalSearch: true,
     bannedWords: "",
     maskStyle: "***",
   };
@@ -129,9 +139,9 @@
       [/साढ़े\s*नौ\s*बजे/gi, "9:30"], [/साढ़े\s*दस\s*बजे/gi, "10:30"],
       [/डेढ़/gi, "1.5"], [/ढाई/gi, "2.5"],
       [/(\d+)\s*(परसेंट|प्रतिशत|percent)/gi, "$1%"],
-      [/\s+डॉट\s+कॉम\b/gi, ".com"], [/\s+dot\s+com\b/gi, ".com"],
-      [/\s+डॉट\s+इन\b/gi, ".in"], [/\s+dot\s+in\b/gi, ".in"],
-      [/\s+डॉट\s+ओआरजी\b/gi, ".org"], [/\s+dot\s+org\b/gi, ".org"],
+      [/\s+डॉट\s+कॉम(?=$|[\s.,!?।;:"'()[\]{}<>])/gi, ".com"], [/\s+dot\s+com\b/gi, ".com"],
+      [/\s+डॉट\s+इन(?=$|[\s.,!?।;:"'()[\]{}<>])/gi, ".in"], [/\s+dot\s+in\b/gi, ".in"],
+      [/\s+डॉट\s+ओआरजी(?=$|[\s.,!?।;:"'()[\]{}<>])/gi, ".org"], [/\s+dot\s+org\b/gi, ".org"],
       [/व्हाट्सएप/gi, "WhatsApp"], [/इंस्टाग्राम/gi, "Instagram"], [/यूट्यूब/gi, "YouTube"],
     ];
     let out = text;
@@ -263,8 +273,9 @@
     const all = [...new Set([...DEFAULT_BANNED, ...extra])];
     let out = text;
     for (const w of all) {
-      const re = new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "gi");
-      out = out.replace(re, mask || "***");
+      const esc = w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const re = new RegExp(`(^|[^\\p{L}\\p{N}_])(${esc})(?=$|[^\\p{L}\\p{N}_])`, "giu");
+      out = out.replace(re, `$1${mask || "***"}`);
     }
     return out;
   }

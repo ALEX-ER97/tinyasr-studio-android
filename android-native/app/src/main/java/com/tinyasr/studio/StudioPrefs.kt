@@ -181,6 +181,75 @@ class StudioPrefs(context: Context) {
         get() = sp.getBoolean("showTelemetry", true)
         set(v) = sp.edit().putBoolean("showTelemetry", v).apply()
 
+    // #11–#20 individual SMART feature toggles (all default ON to match existing buttons)
+    var smChapters: Boolean
+        get() = sp.getBoolean("smChapters", true)
+        set(v) = sp.edit().putBoolean("smChapters", v).apply()
+
+    var smDialogue: Boolean
+        get() = sp.getBoolean("smDialogue", true)
+        set(v) = sp.edit().putBoolean("smDialogue", v).apply()
+
+    var smHashtags: Boolean
+        get() = sp.getBoolean("smHashtags", true)
+        set(v) = sp.edit().putBoolean("smHashtags", v).apply()
+
+    var smTts: Boolean
+        get() = sp.getBoolean("smTts", true)
+        set(v) = sp.edit().putBoolean("smTts", v).apply()
+
+    var smPii: Boolean
+        get() = sp.getBoolean("smPii", true)
+        set(v) = sp.edit().putBoolean("smPii", v).apply()
+
+    var smProfanity: Boolean
+        get() = sp.getBoolean("smProfanity", true)
+        set(v) = sp.edit().putBoolean("smProfanity", v).apply()
+
+    var smHeatmap: Boolean
+        get() = sp.getBoolean("smHeatmap", true)
+        set(v) = sp.edit().putBoolean("smHeatmap", v).apply()
+
+    var smBackup: Boolean
+        get() = sp.getBoolean("smBackup", true)
+        set(v) = sp.edit().putBoolean("smBackup", v).apply()
+
+    var smQuoteCard: Boolean
+        get() = sp.getBoolean("smQuoteCard", true)
+        set(v) = sp.edit().putBoolean("smQuoteCard", v).apply()
+
+    var smGlobalSearch: Boolean
+        get() = sp.getBoolean("smGlobalSearch", true)
+        set(v) = sp.edit().putBoolean("smGlobalSearch", v).apply()
+
+    fun getSmartExtraMap(): Map<String, Boolean> = mapOf(
+        "chapters" to smChapters,
+        "dialogue" to smDialogue,
+        "hashtags" to smHashtags,
+        "tts" to smTts,
+        "pii" to smPii,
+        "profanity" to smProfanity,
+        "heatmap" to smHeatmap,
+        "backup" to smBackup,
+        "quoteCard" to smQuoteCard,
+        "globalSearch" to smGlobalSearch,
+    )
+
+    fun setSmartExtraFlag(key: String, v: Boolean) {
+        when (key) {
+            "chapters" -> smChapters = v
+            "dialogue" -> smDialogue = v
+            "hashtags" -> smHashtags = v
+            "tts" -> smTts = v
+            "pii" -> smPii = v
+            "profanity" -> smProfanity = v
+            "heatmap" -> smHeatmap = v
+            "backup" -> smBackup = v
+            "quoteCard" -> smQuoteCard = v
+            "globalSearch" -> smGlobalSearch = v
+        }
+    }
+
     var lastUpdateCheckMs: Long
         get() = sp.getLong("lastUpdateCheckMs", 0L)
         set(v) = sp.edit().putLong("lastUpdateCheckMs", v).apply()
@@ -268,6 +337,9 @@ class StudioPrefs(context: Context) {
             .remove("smAutoDetect").remove("smVoiceCmd").remove("smAutoSummary")
             .remove("smAutoName").remove("smNumFormat").remove("smBilingualSrt")
             .remove("smAppLock").remove("smWifiSync").remove("showTelemetry")
+            .remove("smChapters").remove("smDialogue").remove("smHashtags").remove("smTts")
+            .remove("smPii").remove("smProfanity").remove("smHeatmap").remove("smBackup")
+            .remove("smQuoteCard").remove("smGlobalSearch")
             .apply()
     }
 }
