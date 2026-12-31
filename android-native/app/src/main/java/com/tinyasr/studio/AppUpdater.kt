@@ -32,7 +32,18 @@ data class AppRelease(
  */
 object AppUpdater {
     const val REPO = "ALEX-ER97/tinyasr-studio-android"
+    const val RELEASES_PAGE_URL = "https://github.com/$REPO/releases"
+    const val LATEST_RELEASE_URL = "https://github.com/$REPO/releases/latest"
     private const val RELEASES_API = "https://api.github.com/repos/$REPO/releases?per_page=30"
+
+    fun buildShareMessage(release: AppRelease? = null): String {
+        val tag = release?.tag ?: "Latest"
+        val link = release?.apkUrl?.takeIf { it.isNotBlank() } ?: LATEST_RELEASE_URL
+        val sizeInfo = if (release != null && release.apkSizeBytes > 0L) " (${formatMb(release.apkSizeBytes)})" else ""
+        return "TinyASR Studio ($tag$sizeInfo) — 100% Offline Hindi & English Speech-to-Text Android App!\n" +
+            "Direct Download: $link\n" +
+            "All Versions & Changelog: $RELEASES_PAGE_URL"
+    }
 
     suspend fun fetchReleases(): List<AppRelease> = withContext(Dispatchers.IO) {
         val conn = (URL(RELEASES_API).openConnection() as HttpURLConnection).apply {

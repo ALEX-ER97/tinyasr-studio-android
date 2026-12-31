@@ -1,0 +1,212 @@
+package com.tinyasr.studio
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class ContextProfile(
+    val name: String,
+    val title: String,
+    val desc: String,
+    val caption: String,
+    val score: Float,
+)
+
+data class DictionaryRule(
+    val from: String,
+    val to: String,
+)
+
+/**
+ * Persists all user settings, context biasing profiles, saved history,
+ * and auto-saved draft cleanly in SharedPreferences.
+ */
+class StudioPrefs(context: Context) {
+    private val sp = context.getSharedPreferences("tinyasr_studio_v2_prefs", Context.MODE_PRIVATE)
+
+    var isDark: Boolean
+        get() = sp.getBoolean("isDark", true)
+        set(v) = sp.edit().putBoolean("isDark", v).apply()
+
+    var themePreset: String
+        get() = sp.getString("themePreset", "emerald") ?: "emerald"
+        set(v) = sp.edit().putString("themePreset", v).apply()
+
+    var langMode: String
+        get() = sp.getString("langMode", "auto") ?: "auto"
+        set(v) = sp.edit().putString("langMode", v).apply()
+
+    var autoHiScript: String
+        get() = sp.getString("autoHiScript", "hi") ?: "hi"
+        set(v) = sp.edit().putString("autoHiScript", v).apply()
+
+    var beam: Int
+        get() = sp.getInt("beam", 1) // Default B1 Fast for mobile speed!
+        set(v) = sp.edit().putInt("beam", v).apply()
+
+    var threads: Int
+        get() = sp.getInt("threads", if (Runtime.getRuntime().availableProcessors() >= 6) 3 else Runtime.getRuntime().availableProcessors().coerceIn(2, 3))
+        set(v) = sp.edit().putInt("threads", v).apply()
+
+    var lowCpu: Boolean
+        get() = sp.getBoolean("lowCpu", true) // Smooth & cool live recording by default!
+        set(v) = sp.edit().putBoolean("lowCpu", v).apply()
+
+    var tinypar: Boolean
+        get() = sp.getBoolean("tinypar", true)
+        set(v) = sp.edit().putBoolean("tinypar", v).apply()
+
+    var srtChars: Int
+        get() = sp.getInt("srtChars", 42)
+        set(v) = sp.edit().putInt("srtChars", v).apply()
+
+    var srtDur: Float
+        get() = sp.getFloat("srtDur", 5f)
+        set(v) = sp.edit().putFloat("srtDur", v).apply()
+
+    var fontSize: Float
+        get() = sp.getFloat("fontSize", 16f)
+        set(v) = sp.edit().putFloat("fontSize", v).apply()
+
+    var glassAlpha: Float
+        get() = sp.getFloat("glassAlpha", 0.12f)
+        set(v) = sp.edit().putFloat("glassAlpha", v).apply()
+
+    var animateWaves: Boolean
+        get() = sp.getBoolean("animateWaves", false) // Static silk waves = ~0% idle GPU & battery!
+        set(v) = sp.edit().putBoolean("animateWaves", v).apply()
+
+    var autoDraft: Boolean
+        get() = sp.getBoolean("autoDraft", true)
+        set(v) = sp.edit().putBoolean("autoDraft", v).apply()
+
+    var silencePause: Boolean
+        get() = sp.getBoolean("silencePause", false)
+        set(v) = sp.edit().putBoolean("silencePause", v).apply()
+
+    var copyFormat: String
+        get() = sp.getString("copyFormat", "plain") ?: "plain"
+        set(v) = sp.edit().putString("copyFormat", v).apply()
+
+    var ctxTitle: String
+        get() = sp.getString("ctxTitle", "") ?: ""
+        set(v) = sp.edit().putString("ctxTitle", v).apply()
+
+    var ctxDesc: String
+        get() = sp.getString("ctxDesc", "") ?: ""
+        set(v) = sp.edit().putString("ctxDesc", v).apply()
+
+    var ctxCaption: String
+        get() = sp.getString("ctxCaption", "") ?: ""
+        set(v) = sp.edit().putString("ctxCaption", v).apply()
+
+    var ctxScore: Float
+        get() = sp.getFloat("ctxScore", 1.5f)
+        set(v) = sp.edit().putFloat("ctxScore", v).apply()
+
+    var draftText: String
+        get() = sp.getString("draftText", "") ?: ""
+        set(v) = sp.edit().putString("draftText", v).apply()
+
+    var keepScreenOn: Boolean
+        get() = sp.getBoolean("keepScreenOn", true)
+        set(v) = sp.edit().putBoolean("keepScreenOn", v).apply()
+
+    var autoScroll: Boolean
+        get() = sp.getBoolean("autoScroll", true)
+        set(v) = sp.edit().putBoolean("autoScroll", v).apply()
+
+    var autoCleanCache: Boolean
+        get() = sp.getBoolean("autoCleanCache", true)
+        set(v) = sp.edit().putBoolean("autoCleanCache", v).apply()
+
+    var autoCheckUpdates: Boolean
+        get() = sp.getBoolean("autoCheckUpdates", true)
+        set(v) = sp.edit().putBoolean("autoCheckUpdates", v).apply()
+
+    var lastUpdateCheckMs: Long
+        get() = sp.getLong("lastUpdateCheckMs", 0L)
+        set(v) = sp.edit().putLong("lastUpdateCheckMs", v).apply()
+
+    fun saveDictionary(list: List<DictionaryRule>) {
+        val arr = JSONArray()
+        list.forEach { arr.put(JSONObject().put("from", it.from).put("to", it.to)) }
+        sp.edit().putString("dictionaryRules", arr.toString()).apply()
+    }
+
+    fun loadDictionary(): MutableList<DictionaryRule> {
+        val out = mutableListOf<DictionaryRule>()
+        val raw = sp.getString("dictionaryRules", null) ?: return out
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                val f = o.optString("from")
+                if (f.isNotBlank()) out.add(DictionaryRule(f, o.optString("to")))
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    fun saveHistory(items: List<String>) {
+        val arr = JSONArray()
+        items.take(40).forEach { arr.put(it) }
+        sp.edit().putString("history", arr.toString()).apply()
+    }
+
+    fun loadHistory(): MutableList<String> {
+        val out = mutableListOf<String>()
+        val raw = sp.getString("history", null) ?: return out
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) out.add(arr.getString(i))
+        } catch (_: Exception) {}
+        return out
+    }
+
+    fun saveProfiles(list: List<ContextProfile>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject()
+                    .put("name", it.name)
+                    .put("title", it.title)
+                    .put("desc", it.desc)
+                    .put("caption", it.caption)
+                    .put("score", it.score.toDouble())
+            )
+        }
+        sp.edit().putString("ctxProfiles", arr.toString()).apply()
+    }
+
+    fun loadProfiles(): MutableList<ContextProfile> {
+        val out = mutableListOf<ContextProfile>()
+        val raw = sp.getString("ctxProfiles", null) ?: return out
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(
+                    ContextProfile(
+                        name = o.optString("name"),
+                        title = o.optString("title"),
+                        desc = o.optString("desc"),
+                        caption = o.optString("caption"),
+                        score = o.optDouble("score", 1.5).toFloat(),
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        return out
+    }
+
+    fun resetDefaults() {
+        sp.edit()
+            .remove("themePreset").remove("langMode").remove("autoHiScript")
+            .remove("beam").remove("threads").remove("lowCpu").remove("tinypar")
+            .remove("srtChars").remove("srtDur").remove("fontSize").remove("glassAlpha")
+            .remove("animateWaves").remove("autoDraft").remove("silencePause").remove("copyFormat")
+            .remove("keepScreenOn").remove("autoScroll").remove("autoCleanCache").remove("autoCheckUpdates")
+            .apply()
+    }
+}

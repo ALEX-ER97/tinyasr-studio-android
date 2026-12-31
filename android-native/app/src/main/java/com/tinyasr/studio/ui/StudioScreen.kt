@@ -1,11 +1,16 @@
 package com.tinyasr.studio.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,60 +25,154 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.tinyasr.studio.AppRelease
-import com.tinyasr.studio.AppUpdater
-import com.tinyasr.studio.BuildConfig
-import com.tinyasr.studio.ExportHelper
-import com.tinyasr.studio.WordToken
+import com.tinyasr.studio.*
+import kotlinx.coroutines.launch
 import kotlin.math.cos
 import kotlin.math.sin
 
+data class BatchItemUi(
+    val id: Int,
+    val name: String,
+    val status: String, // queued | running | done | error
+    val progress: Float,
+    val langOverride: String,
+    val detectedLang: String,
+    val speedRtf: Double?,
+    val text: String,
+    val error: String?,
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StudioScreen(
     isDark: Boolean,
+    themePreset: String,
+    glassAlpha: Float,
+    animateWaves: Boolean,
+    fontSize: Float,
     onToggleTheme: () -> Unit,
+    onSelectPreset: (String) -> Unit,
+    onChangeAlpha: (Float) -> Unit,
+    onChangeFontSize: (Float) -> Unit,
+    onToggleAnimateWaves: (Boolean) -> Unit,
     langMode: String,
     onSelectLang: (String) -> Unit,
+    autoHiScript: String,
+    onSelectAutoHiScript: (String) -> Unit,
     beam: Int,
     onToggleBeam: () -> Unit,
+    lowCpu: Boolean,
+    onToggleLowCpu: (Boolean) -> Unit,
+    threads: Int,
+    onUpdateThreads: (Int) -> Unit,
+    tinypar: Boolean,
+    onToggleTinypar: (Boolean) -> Unit,
+    silencePause: Boolean,
+    onToggleSilencePause: (Boolean) -> Unit,
+    autoDraft: Boolean,
+    onToggleAutoDraft: (Boolean) -> Unit,
+    keepScreenOn: Boolean,
+    onToggleKeepScreenOn: (Boolean) -> Unit,
+    autoScroll: Boolean,
+    onToggleAutoScroll: (Boolean) -> Unit,
+    autoCleanCache: Boolean,
+    onToggleAutoCleanCache: (Boolean) -> Unit,
+    autoCheckUpdates: Boolean,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    hasNewUpdateBadge: Boolean,
+    srtChars: Int,
+    onUpdateSrtChars: (Int) -> Unit,
+    hiLoaded: Boolean,
+    enLoaded: Boolean,
+    lidLoaded: Boolean,
+    onPreloadBoth: () -> Unit,
+    onFreeRam: () -> Unit,
+    onResetSettings: () -> Unit,
+    // Recording / Media
     isRecording: Boolean,
+    isRecPaused: Boolean,
     onToggleRecord: () -> Unit,
+    onToggleRecPause: () -> Unit,
     onPickFile: () -> Unit,
     onRerun: () -> Unit,
     onRemoveMedia: () -> Unit,
+    onSaveWav: () -> Unit,
+    hasWav: Boolean,
     hasMedia: Boolean,
     onClear: () -> Unit,
-    onCopy: (String) -> Unit,
-    onSaveHistory: () -> Unit,
-    onExportTxt: () -> Unit,
-    onExportSrt: () -> Unit,
-    onExportVtt: () -> Unit,
-    onExportLrc: () -> Unit,
-    onExportMd: () -> Unit,
-    onExportJson: () -> Unit,
-    onFreeRam: () -> Unit,
+    // Player state
+    isPlaying: Boolean,
+    playerPosSec: Double,
+    playerDurSec: Double,
+    playbackSpeed: Float,
+    isLooping: Boolean,
+    onPlayPause: () -> Unit,
+    onSeekSec: (Double) -> Unit,
+    onSkipSec: (Double) -> Unit,
+    onCycleSpeed: () -> Unit,
+    onToggleLoop: () -> Unit,
+    // Transcript
     status: String,
     speedRtf: Double?,
     durationSec: Double,
     progress: Float,
+    lidBadge: String?,
     waveform: List<Float>,
     words: List<WordToken>,
     transcriptText: String,
     onUpdateText: (String) -> Unit,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
     romanize: Boolean,
     onToggleRomanize: () -> Unit,
-    srtChars: Int,
-    onUpdateSrtChars: (Int) -> Unit,
-    onUpdateThreads: (Int) -> Unit,
-    onToggleTinypar: (Boolean) -> Unit,
+    hasDraft: Boolean,
+    onRestoreDraft: () -> Unit,
+    onDismissDraft: () -> Unit,
+    // Exports
+    copyFormat: String,
+    onSelectCopyFormat: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onSaveHistory: () -> Unit,
+    onExportExt: (String, Boolean) -> Unit, // (ext, saveToFile)
+    // Context Biasing + Profiles
+    ctxTitle: String,
+    ctxDesc: String,
+    ctxCaption: String,
+    ctxScore: Float,
     onApplyContext: (String, String, String, Float) -> Unit,
+    onClearContext: () -> Unit,
+    profiles: List<ContextProfile>,
+    onSaveProfile: (String, String, String, String, Float) -> Unit,
+    onDeleteProfile: (Int) -> Unit,
+    dictionaryRules: List<DictionaryRule>,
+    onAddDictionaryRule: (String, String) -> Unit,
+    onDeleteDictionaryRule: (Int) -> Unit,
+    onApplyDictionaryNow: () -> Unit,
+    // History
     historyItems: List<String>,
     onRestoreHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
-    // In-App Updater state
+    // Batch Queue
+    batchItems: List<BatchItemUi>,
+    batchRunning: Boolean,
+    onAddBatchFiles: () -> Unit,
+    onStartBatch: () -> Unit,
+    onSetBatchLang: (Int, String) -> Unit,
+    onRetryBatch: (Int) -> Unit,
+    onOpenBatch: (Int) -> Unit,
+    onRemoveBatch: (Int) -> Unit,
+    onMergeBatch: () -> Unit,
+    onExportBatchZip: () -> Unit,
+    onClearBatch: () -> Unit,
+    // Updater & Diagnostics
     releases: List<AppRelease>,
     checkingUpdates: Boolean,
     updateError: String?,
@@ -81,317 +180,603 @@ fun StudioScreen(
     downloadProgress: Float,
     onCheckUpdates: () -> Unit,
     onInstallRelease: (AppRelease) -> Unit,
-    cachedApksCount: Int = 0,
-    cachedApksBytes: Long = 0L,
-    onCleanApks: () -> Unit = {},
-    lastCrashLog: String? = null,
-    onCopyCrashLog: () -> Unit = {},
-    onClearCrashLog: () -> Unit = {},
+    onShareAppLink: (AppRelease?) -> Unit,
+    onCopyAppLink: (AppRelease?) -> Unit,
+    cachedApksCount: Int,
+    cachedApksBytes: Long,
+    onCleanApks: () -> Unit,
+    lastCrashLog: String?,
+    onCopyCrashLog: () -> Unit,
+    onClearCrashLog: () -> Unit,
 ) {
-    val pal = if (isDark) DarkGlassPalette else LightGlassPalette
+    val pal = buildGlassPalette(isDark, themePreset, glassAlpha)
+
+    var activeTab by remember { mutableStateOf("studio") } // studio | batch
+    var viewMode by remember { mutableStateOf("paragraph") } // paragraph | segments | edit
     var showSettings by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var showHistory by remember { mutableStateOf(false) }
     var showCleanup by remember { mutableStateOf(false) }
-    var showReplace by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showTeleprompter by remember { mutableStateOf(false) }
+    var tpObsMode by remember { mutableStateOf(false) }
+    var tpSize by remember { mutableStateOf(36f) }
+
+    var searchText by remember { mutableStateOf("") }
+    var replaceText by remember { mutableStateOf("") }
+    var editingSegIdx by remember { mutableStateOf(-1) }
+    var editingSegVal by remember { mutableStateOf("") }
+
+    var profileName by remember { mutableStateOf("") }
+    var cTitle by remember(ctxTitle) { mutableStateOf(ctxTitle) }
+    var cDesc by remember(ctxDesc) { mutableStateOf(ctxDesc) }
+    var cCaption by remember(ctxCaption) { mutableStateOf(ctxCaption) }
+    var cScore by remember(ctxScore) { mutableStateOf(ctxScore) }
     var viewingRelease by remember { mutableStateOf<AppRelease?>(null) }
 
-    var viewMode by remember { mutableStateOf("paragraph") } // paragraph | segments | edit
-    var findText by remember { mutableStateOf("") }
-    var replaceText by remember { mutableStateOf("") }
-    var copyFormat by remember { mutableStateOf("plain") }
+    val shownText = remember(transcriptText, romanize) {
+        if (romanize) ExportHelper.devanagariToRoman(transcriptText) else transcriptText
+    }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
 
-    var threads by remember { mutableStateOf(2f) }
-    var tinypar by remember { mutableStateOf(true) }
-    var srtCharsLocal by remember { mutableStateOf(srtChars.toFloat()) }
-    var ctxTitle by remember { mutableStateOf("") }
-    var ctxDesc by remember { mutableStateOf("") }
-    var ctxCaption by remember { mutableStateOf("") }
-    var ctxScore by remember { mutableStateOf(1.5f) }
+    BackHandler(enabled = drawerState.isOpen) {
+        drawerScope.launch { drawerState.close() }
+    }
 
-    val shownText = if (romanize) ExportHelper.devanagariToRoman(transcriptText) else transcriptText
+    val colorScheme = if (isDark) {
+        darkColorScheme(
+            primary = pal.accentCyan,
+            onPrimary = Color.Black,
+            secondary = pal.accentViolet,
+            tertiary = pal.accentEmerald,
+            background = pal.bgTop,
+            surface = Color(0xFF0A101D),
+            onBackground = pal.textPrimary,
+            onSurface = pal.textPrimary,
+            onSurfaceVariant = pal.textSecondary,
+            outline = pal.glassBorder,
+            error = pal.accentRose,
+        )
+    } else {
+        lightColorScheme(
+            primary = pal.accentCyan,
+            onPrimary = Color.White,
+            secondary = pal.accentViolet,
+            tertiary = pal.accentEmerald,
+            background = pal.bgTop,
+            surface = Color(0xFFFFFFFF),
+            onBackground = pal.textPrimary,
+            onSurface = pal.textPrimary,
+            onSurfaceVariant = pal.textSecondary,
+            outline = pal.glassBorder,
+            error = pal.accentRose,
+        )
+    }
 
+    MaterialTheme(colorScheme = colorScheme) {
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = !showTeleprompter,
+        scrimColor = if (isDark) Color(0x99000000) else Color(0x550F172A),
+        drawerContent = {
+            StudioSidebarContent(
+                pal = pal,
+                isDark = isDark,
+                activeTab = activeTab,
+                batchCount = batchItems.size,
+                themePreset = themePreset,
+                glassAlpha = glassAlpha,
+                animateWaves = animateWaves,
+                fontSize = fontSize,
+                langMode = langMode,
+                autoHiScript = autoHiScript,
+                beam = beam,
+                threads = threads,
+                lowCpu = lowCpu,
+                tinypar = tinypar,
+                silencePause = silencePause,
+                autoDraft = autoDraft,
+                keepScreenOn = keepScreenOn,
+                autoScroll = autoScroll,
+                autoCleanCache = autoCleanCache,
+                autoCheckUpdates = autoCheckUpdates,
+                hasNewUpdateBadge = hasNewUpdateBadge,
+                srtChars = srtChars,
+                hiLoaded = hiLoaded,
+                enLoaded = enLoaded,
+                lidLoaded = lidLoaded,
+                onClose = { drawerScope.launch { drawerState.close() } },
+                onSelectTab = { activeTab = it; drawerScope.launch { drawerState.close() } },
+                onToggleTheme = onToggleTheme,
+                onSelectPreset = onSelectPreset,
+                onChangeAlpha = onChangeAlpha,
+                onChangeFontSize = onChangeFontSize,
+                onToggleAnimateWaves = onToggleAnimateWaves,
+                onSelectLang = onSelectLang,
+                onSelectAutoHiScript = onSelectAutoHiScript,
+                onToggleBeam = onToggleBeam,
+                onUpdateThreads = onUpdateThreads,
+                onUpdateSrtChars = onUpdateSrtChars,
+                onToggleTinypar = onToggleTinypar,
+                onToggleLowCpu = onToggleLowCpu,
+                onToggleSilencePause = onToggleSilencePause,
+                onToggleAutoDraft = onToggleAutoDraft,
+                onToggleKeepScreenOn = onToggleKeepScreenOn,
+                onToggleAutoScroll = onToggleAutoScroll,
+                onToggleAutoCleanCache = onToggleAutoCleanCache,
+                onToggleAutoCheckUpdates = onToggleAutoCheckUpdates,
+                onPickFile = { drawerScope.launch { drawerState.close() }; onPickFile() },
+                onOpenTeleprompter = { drawerScope.launch { drawerState.close() }; showTeleprompter = true },
+                onOpenStats = { drawerScope.launch { drawerState.close() }; showStats = true },
+                onOpenHistory = { drawerScope.launch { drawerState.close() }; showHistory = true },
+                onOpenSettings = { drawerScope.launch { drawerState.close() }; showSettings = true },
+                onShareAppLink = { onShareAppLink(null) },
+                onCopyAppLink = { onCopyAppLink(null) },
+                onPreloadBoth = onPreloadBoth,
+                onFreeRam = onFreeRam,
+                onResetSettings = onResetSettings,
+            )
+        },
+    ) {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(pal.bgTop, pal.bgBottom)))
+            .background(Brush.verticalGradient(listOf(pal.bgTop, pal.bgMid, pal.bgBottom)))
     ) {
-        // Silk Wireframe Wave Mesh Backdrop
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-            val lines = 16
-            val c1 = if (isDark) Color(0x555EFCA0) else Color(0x44059669)
-            val c2 = if (isDark) Color(0x4422D3EE) else Color(0x380284C7)
-            for (i in 0 until lines) {
-                val k = i.toFloat() / (lines - 1) - 0.5f
-                val path = Path()
-                for (s in 0..40) {
-                    val u = s / 40f
-                    val x = u * w
-                    val cy = h * (0.65f - u * 0.42f) + sin(u * 5.0 + 0.4).toFloat() * h * 0.08f
-                    val spread = sin(u * 3.8).toFloat() * h * 0.11f + cos(u * 2.1).toFloat() * h * 0.04f
-                    val y = cy + k * spread * 1.8f
-                    if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                }
-                drawPath(path, color = if (i % 2 == 0) c1 else c2, style = Stroke(width = 1.6f))
-            }
-        }
+        // Silk Wireframe Wave Mesh Backdrop (isolated composable — 0% idle GPU when animateWaves is OFF!)
+        SilkWaveBackdrop(pal = pal, animate = animateWaves && !showTeleprompter)
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            // Top Glass Header
+            // Top Glass Header (spacious on 360dp phones — zero text clipping!)
             GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(999.dp)) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    Column {
-                        Text("TinyASR Studio", color = pal.accentCyan, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("HI • EN • v${BuildConfig.VERSION_NAME}", color = pal.accentEmerald, fontSize = 10.5.sp)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        GlassPill("📊", pal.accentCyan, pal, onClick = { showStats = true })
-                        GlassPill("◷", pal.accentAmber, pal, onClick = { showHistory = true })
-                        GlassPill(if (isDark) "☀" else "☾", pal.accentCyan, pal, onClick = onToggleTheme)
-                        GlassPill("⚙", pal.accentViolet, pal, onClick = { showSettings = true })
-                    }
-                }
-            }
-
-            // Language Mode + Beam Pill
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                listOf("auto" to "Auto", "hi" to "हिन्दी+EN", "hi-Deva" to "देवनागरी", "en" to "English").forEach { (code, label) ->
-                    val active = langMode == code
-                    GlassPill(label, if (active) Color.White else pal.accentCyan, pal, active = active) { onSelectLang(code) }
-                }
-                GlassPill(if (beam <= 1) "⚡ B1" else "🎯 B4", pal.accentAmber, pal, onClick = onToggleBeam)
-            }
-
-            // Primary Actions Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Button(
-                    onClick = onToggleRecord,
-                    shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = if (isRecording) pal.accentRose else pal.accentCyan),
-                    modifier = Modifier.weight(1f).height(44.dp),
-                ) {
-                    Text(if (isRecording) "■ Stop" else "● Record", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.5.sp)
-                }
-                GlassPill("Upload", pal.accentViolet, pal, onClick = onPickFile)
-                if (hasMedia) {
-                    GlassPill("↻", pal.accentCyan, pal, onClick = onRerun)
-                    GlassPill("✕", pal.accentRose, pal, onClick = onRemoveMedia)
-                }
-                GlassPill("Clear", pal.accentRose, pal, onClick = onClear)
-            }
-
-            // Status & Waveform Card
-            GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(18.dp)) {
-                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(status, color = pal.accentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                        if (speedRtf != null && speedRtf > 0) {
-                            Text("%.1f× RT".format(speedRtf), color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                    if (progress in 0.01f..0.99f) {
-                        Spacer(Modifier.height(5.dp))
-                        LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape))
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    Canvas(modifier = Modifier.fillMaxWidth().height(28.dp)) {
-                        val n = waveform.size.coerceAtLeast(1)
-                        val bw = size.width / n
-                        waveform.forEachIndexed { idx, v ->
-                            val bh = (v * size.height).coerceAtLeast(3f)
-                            drawLine(
-                                color = if (isRecording) pal.accentRose else pal.accentCyan,
-                                start = Offset(idx * bw + bw / 2, (size.height - bh) / 2),
-                                end = Offset(idx * bw + bw / 2, (size.height + bh) / 2),
-                                strokeWidth = (bw * 0.56f).coerceAtLeast(2f),
+                    Box {
+                        GlassPill("☰", pal.accentCyan, pal) { drawerScope.launch { drawerState.open() } }
+                        if (hasNewUpdateBadge) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .align(Alignment.TopEnd)
+                                    .background(pal.accentEmerald, CircleShape)
+                                    .border(1.dp, Color.White, CircleShape)
                             )
                         }
                     }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "TinyASR Studio",
+                            color = pal.accentCyan,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            "HI • EN • v${BuildConfig.VERSION_NAME} • ${threads}T",
+                            color = pal.accentEmerald,
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        GlassPill("↗", pal.accentEmerald, pal) { onShareAppLink(null) }
+                        GlassPill(if (isDark) "☀" else "☾", pal.accentAmber, pal, onClick = onToggleTheme)
+                        GlassPill("⚙", pal.accentViolet, pal) { showSettings = true }
+                    }
                 }
             }
 
-            // View & Tool Pills
+            // Studio / Batch Switcher + Language Mode + Beam Pill
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                listOf("paragraph" to "Paragraph", "segments" to "Segments", "edit" to "Edit").forEach { (m, l) ->
-                    GlassPill(l, if (viewMode == m) Color.White else pal.accentCyan, pal, active = viewMode == m) { viewMode = m }
-                }
-                GlassPill("अ↔A", if (romanize) Color.White else pal.accentViolet, pal, active = romanize, onClick = onToggleRomanize)
-                GlassPill("✨ Clean", pal.accentAmber, pal, active = showCleanup) { showCleanup = !showCleanup; showReplace = false }
-                GlassPill("⇄ Find", pal.accentEmerald, pal, active = showReplace) { showReplace = !showReplace; showCleanup = false }
-            }
-
-            // Smart Cleanup inline bar
-            if (showCleanup) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    GlassPill("No Fillers", pal.accentAmber, pal) { onUpdateText(ExportHelper.removeFillers(transcriptText)) }
-                    GlassPill("Fix Spaces", pal.accentCyan, pal) { onUpdateText(ExportHelper.fixPunctuationSpacing(transcriptText)) }
-                    GlassPill("। ↔ .", pal.accentViolet, pal) { onUpdateText(ExportHelper.swapDandaPeriod(transcriptText)) }
-                }
-            }
-
-            // Find & Replace bar
-            if (showReplace) {
-                GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
-                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedTextField(value = findText, onValueChange = { findText = it }, label = { Text("Find", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.weight(1f))
-                            OutlinedTextField(value = replaceText, onValueChange = { replaceText = it }, label = { Text("Replace", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GlassPill("Replace All", pal.accentEmerald, pal) {
-                                if (findText.isNotEmpty()) onUpdateText(transcriptText.replace(findText, replaceText, ignoreCase = true))
-                            }
-                            GlassPill("Close", pal.accentRose, pal) { showReplace = false }
-                        }
+                GlassPill("Studio", if (activeTab == "studio") Color.White else pal.accentCyan, pal, active = activeTab == "studio") { activeTab = "studio" }
+                GlassPill(
+                    if (batchItems.isEmpty()) "Batch" else "Batch (${batchItems.size})",
+                    if (activeTab == "batch") Color.White else pal.accentViolet,
+                    pal, active = activeTab == "batch",
+                ) { activeTab = "batch" }
+                if (activeTab == "studio") {
+                    listOf("auto" to "Auto", "hi" to "हिन्दी+EN", "hi-Deva" to "देवनागरी", "en" to "English").forEach { (code, label) ->
+                        val active = langMode == code
+                        GlassPill(label, if (active) Color.White else pal.accentEmerald, pal, active = active) { onSelectLang(code) }
                     }
+                    GlassPill(if (beam <= 1) "⚡ B1" else "🎯 B$beam", pal.accentAmber, pal, onClick = onToggleBeam)
+                    GlassPill("📺", pal.accentCyan, pal) { showTeleprompter = true }
+                    GlassPill("📊", pal.accentViolet, pal) { showStats = true }
+                    GlassPill("◷", pal.accentAmber, pal) { showHistory = true }
                 }
             }
 
-            // Main Transcript Stage
-            GlassCard(pal, Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(22.dp)) {
-                Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
-                    when {
-                        viewMode == "edit" -> {
-                            OutlinedTextField(
-                                value = transcriptText,
-                                onValueChange = onUpdateText,
-                                modifier = Modifier.fillMaxSize(),
-                                placeholder = { Text("Edit your transcript here…") },
-                            )
+            if (activeTab == "batch") {
+                // ---------------- BATCH QUEUE VIEW ----------------
+                Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassPill("+ Add Files", pal.accentCyan, pal, onClick = onAddBatchFiles)
+                    GlassPill(if (batchRunning) "Running…" else "▶ Start", Color.White, pal, active = !batchRunning && batchItems.any { it.status == "queued" }) {
+                        if (!batchRunning) onStartBatch()
+                    }
+                    GlassPill("Merge All", pal.accentEmerald, pal) {
+                        onMergeBatch()
+                        if (batchItems.any { it.status == "done" }) activeTab = "studio"
+                    }
+                    GlassPill("Export .ZIP", pal.accentAmber, pal, onClick = onExportBatchZip)
+                    GlassPill("Clear", pal.accentRose, pal, onClick = onClearBatch)
+                }
+                GlassCard(pal, Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(20.dp)) {
+                    Column(Modifier.fillMaxSize().padding(12.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (batchItems.isEmpty()) {
+                            Text("Tap '+ Add Files' to queue multiple audio/video files for offline Hindi/English transcription.", color = pal.textSecondary, fontSize = 13.5.sp)
                         }
-                        shownText.isBlank() -> {
-                            Text(
-                                "Transcript यहाँ दिखेगा / Appears here\n\nTap Record or Upload an audio/video file (100% offline on-device).",
-                                color = pal.textSecondary,
-                                fontSize = 14.5.sp,
-                                modifier = Modifier.align(Alignment.Center),
-                            )
-                        }
-                        viewMode == "segments" -> {
-                            val segs = ExportHelper.groupSegments(words, srtChars, romanize)
-                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                segs.forEach { seg ->
-                                    GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(12.dp)) {
-                                        Row(Modifier.fillMaxWidth().padding(9.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text("%02d:%02d".format((seg.start / 60).toInt(), (seg.start % 60).toInt()), color = pal.accentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                            Text(seg.text, color = pal.textPrimary, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                            GlassPill("⧉", pal.accentEmerald, pal) { onCopy(seg.text) }
+                        batchItems.forEach { it ->
+                            GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text(it.name, color = pal.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                        Text(it.status.uppercase(), color = when (it.status) {
+                                            "done" -> pal.accentEmerald
+                                            "error" -> pal.accentRose
+                                            "running" -> pal.accentCyan
+                                            else -> pal.accentAmber
+                                        }, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                    if (it.status == "running") {
+                                        LinearProgressIndicator(progress = { it.progress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape))
+                                    }
+                                    if (it.error != null) Text(it.error, color = pal.accentRose, fontSize = 11.sp)
+                                    if (it.speedRtf != null) Text("${it.detectedLang} · %.1f× RT".format(it.speedRtf), color = pal.accentCyan, fontSize = 11.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        val nextLang = when (it.langOverride) {
+                                            "auto" -> "hi"; "hi" -> "hi-Deva"; "hi-Deva" -> "en"; else -> "auto"
                                         }
+                                        GlassPill("Lang: ${it.langOverride}", pal.accentAmber, pal) { onSetBatchLang(it.id, nextLang) }
+                                        if (it.status == "done") GlassPill("Open", pal.accentEmerald, pal) { onOpenBatch(it.id); activeTab = "studio" }
+                                        if (it.status == "error") GlassPill("↻ Retry", pal.accentCyan, pal) { onRetryBatch(it.id) }
+                                        GlassPill("✕", pal.accentRose, pal) { onRemoveBatch(it.id) }
                                     }
                                 }
                             }
                         }
-                        else -> {
-                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-                                Text(shownText, color = pal.textPrimary, fontSize = 16.5.sp, lineHeight = 26.sp)
+                    }
+                }
+            } else {
+                // ---------------- STUDIO VIEW ----------------
+                // Draft Restore Banner
+                if (hasDraft) {
+                    GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("💾 Unsaved draft found", color = pal.accentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                GlassPill("Restore", pal.accentEmerald, pal, onClick = onRestoreDraft)
+                                GlassPill("✕", pal.accentRose, pal, onClick = onDismissDraft)
                             }
                         }
                     }
                 }
-            }
 
-            // Export Row
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                GlassPill("Copy", Color.White, pal, active = true) { onCopy(copyFormat) }
-                GlassPill("★ Save", pal.accentAmber, pal, onClick = onSaveHistory)
-                GlassPill(".TXT", pal.accentCyan, pal, onClick = onExportTxt)
-                GlassPill(".SRT", pal.accentAmber, pal, onClick = onExportSrt)
-                GlassPill(".VTT", pal.accentEmerald, pal, onClick = onExportVtt)
-                GlassPill(".LRC", pal.accentRose, pal, onClick = onExportLrc)
-                GlassPill(".MD", pal.accentViolet, pal, onClick = onExportMd)
-                GlassPill(".JSON", pal.accentCyan, pal, onClick = onExportJson)
+                // Primary Actions Row (never clips Record button on 360dp phones!)
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Button(
+                            onClick = onToggleRecord,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = if (isRecording) pal.accentRose else pal.accentCyan),
+                            modifier = Modifier.weight(1f).widthIn(min = 110.dp).height(42.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                        ) {
+                            Text(if (isRecording) "■ Stop" else "● Record", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 13.5.sp, maxLines = 1, softWrap = false)
+                        }
+                        if (isRecording) {
+                            GlassPill(if (isRecPaused) "▶ Resume" else "❚❚ Pause", pal.accentAmber, pal, active = isRecPaused, onClick = onToggleRecPause)
+                        }
+                        GlassPill("Upload", pal.accentViolet, pal, onClick = onPickFile)
+                        GlassPill("Clear", pal.accentRose, pal, onClick = onClear)
+                    }
+                    if (hasMedia) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            GlassPill("↻ Re-run", pal.accentCyan, pal, onClick = onRerun)
+                            if (hasWav) GlassPill("WAV", pal.accentEmerald, pal, onClick = onSaveWav)
+                            GlassPill("Replace", pal.accentViolet, pal, onClick = onPickFile)
+                            GlassPill("✕ Remove Media", pal.accentRose, pal, onClick = onRemoveMedia)
+                        }
+                    }
+                }
+
+                // Status + Clickable Waveform Card (Fixed Overlap!)
+                GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(16.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                status,
+                                color = pal.accentEmerald,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (lidBadge != null) {
+                                Text(lidBadge, color = pal.accentAmber, fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            if (speedRtf != null && speedRtf > 0) {
+                                Text("%.1f× RT".format(speedRtf), color = pal.accentCyan, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
+                            }
+                        }
+                        if (progress in 0.01f..0.99f) {
+                            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape))
+                        }
+                        WaveformSeekBar(
+                            waveform = waveform,
+                            isRecording = isRecording,
+                            playerPosSec = playerPosSec,
+                            playerDurSec = playerDurSec,
+                            pal = pal,
+                            onSeekSec = onSeekSec,
+                        )
+                    }
+                }
+
+                // Built-in Liquid Glass Audio Player (when media loaded!)
+                if (hasMedia && playerDurSec > 0.1) {
+                    GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
+                        Column(Modifier.padding(horizontal = 10.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                GlassPill(if (isPlaying) "❚❚" else "▶", Color.White, pal, active = true, onClick = onPlayPause)
+                                GlassPill("-5s", pal.accentCyan, pal) { onSkipSec(-5.0) }
+                                GlassPill("+5s", pal.accentCyan, pal) { onSkipSec(5.0) }
+                                Text(
+                                    "${fmtShort(playerPosSec)}/${fmtShort(playerDurSec)}",
+                                    color = pal.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold,
+                                    maxLines = 1, textAlign = TextAlign.Center, overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                GlassPill("${playbackSpeed}×", pal.accentAmber, pal, onClick = onCycleSpeed)
+                                GlassPill("↻", if (isLooping) Color.White else pal.accentViolet, pal, active = isLooping, onClick = onToggleLoop)
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                GlassPill("Replace", pal.accentViolet, pal, onClick = onPickFile)
+                                GlassPill("✕ Remove", pal.accentRose, pal, onClick = onRemoveMedia)
+                            }
+                            Slider(
+                                value = playerPosSec.toFloat().coerceIn(0f, playerDurSec.toFloat()),
+                                onValueChange = { onSeekSec(it.toDouble()) },
+                                valueRange = 0f..playerDurSec.toFloat().coerceAtLeast(0.1f),
+                                modifier = Modifier.fillMaxWidth().height(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                // View & Tool Pills
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    listOf("paragraph" to "Paragraph", "segments" to "Segments", "edit" to "Edit").forEach { (m, l) ->
+                        GlassPill(l, if (viewMode == m) Color.White else pal.accentCyan, pal, active = viewMode == m) { viewMode = m }
+                    }
+                    GlassPill("अ↔A", if (romanize) Color.White else pal.accentViolet, pal, active = romanize, onClick = onToggleRomanize)
+                    GlassPill("✨ Clean", pal.accentAmber, pal, active = showCleanup) { showCleanup = !showCleanup; showSearch = false }
+                    GlassPill("🔎 Find", pal.accentEmerald, pal, active = showSearch) { showSearch = !showSearch; showCleanup = false }
+                    if (viewMode == "edit") {
+                        if (canUndo) GlassPill("↶", pal.accentCyan, pal, onClick = onUndo)
+                        if (canRedo) GlassPill("↷", pal.accentCyan, pal, onClick = onRedo)
+                    }
+                    GlassPill("A−", pal.accentViolet, pal) { onChangeFontSize((fontSize - 1f).coerceAtLeast(12f)) }
+                    GlassPill("A+", pal.accentViolet, pal) { onChangeFontSize((fontSize + 1f).coerceAtMost(28f)) }
+                }
+
+                if (showCleanup) {
+                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        GlassPill("No Fillers", pal.accentAmber, pal) { onUpdateText(ExportHelper.removeFillers(transcriptText)) }
+                        GlassPill("Fix Spaces", pal.accentCyan, pal) { onUpdateText(ExportHelper.fixPunctuationSpacing(transcriptText)) }
+                        GlassPill("। ↔ .", pal.accentViolet, pal) { onUpdateText(ExportHelper.swapDandaPeriod(transcriptText)) }
+                    }
+                }
+
+                if (showSearch) {
+                    val matchCount = if (searchText.isNotBlank()) Regex.escape(searchText).toRegex(RegexOption.IGNORE_CASE).findAll(shownText).count() else 0
+                    GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
+                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(value = searchText, onValueChange = { searchText = it }, label = { Text("Find ($matchCount)", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = replaceText, onValueChange = { replaceText = it }, label = { Text("Replace", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.weight(1f))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                GlassPill("Replace All", pal.accentEmerald, pal) {
+                                    if (searchText.isNotEmpty()) onUpdateText(transcriptText.replace(searchText, replaceText, ignoreCase = true))
+                                }
+                                GlassPill("Close", pal.accentRose, pal) { showSearch = false }
+                            }
+                        }
+                    }
+                }
+
+                // Main Transcript Stage
+                GlassCard(pal, Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(20.dp)) {
+                    Box(modifier = Modifier.fillMaxSize().padding(12.dp)) {
+                        when {
+                            viewMode == "edit" -> {
+                                OutlinedTextField(
+                                    value = transcriptText,
+                                    onValueChange = onUpdateText,
+                                    modifier = Modifier.fillMaxSize(),
+                                    textStyle = LocalTextStyle.current.copy(fontSize = fontSize.sp, color = pal.textPrimary, lineHeight = (fontSize * 1.55f).sp),
+                                    placeholder = { Text("Edit your transcript here…") },
+                                )
+                            }
+                            shownText.isBlank() -> {
+                                Text(
+                                    "Transcript यहाँ दिखेगा / Appears here\n\nTap Record or Upload an audio/video file (100% offline on-device).",
+                                    color = pal.textSecondary,
+                                    fontSize = 14.5.sp,
+                                    modifier = Modifier.align(Alignment.Center),
+                                )
+                            }
+                            viewMode == "segments" -> {
+                                val segs = remember(words.size, srtChars, romanize) {
+                                    ExportHelper.groupSegments(words, srtChars, romanize)
+                                }
+                                LazyColumn(
+                                    modifier = Modifier.fillMaxSize(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    itemsIndexed(segs, key = { idx, s -> "${idx}_${s.start}" }) { idx, seg ->
+                                        GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(12.dp)) {
+                                            Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                if (editingSegIdx == idx) {
+                                                    OutlinedTextField(value = editingSegVal, onValueChange = { editingSegVal = it }, modifier = Modifier.fillMaxWidth())
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                        GlassPill("Save", pal.accentEmerald, pal) {
+                                                            if (seg.text.isNotBlank()) onUpdateText(transcriptText.replace(seg.text, editingSegVal))
+                                                            editingSegIdx = -1
+                                                        }
+                                                        GlassPill("Cancel", pal.accentRose, pal) { editingSegIdx = -1 }
+                                                    }
+                                                } else {
+                                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(fmtShort(seg.start), color = pal.accentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                                        Text(seg.text, color = pal.textPrimary, fontSize = fontSize.sp, modifier = Modifier.weight(1f))
+                                                    }
+                                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                        if (playerDurSec > 0.1) GlassPill("▶", pal.accentCyan, pal) { onSeekSec(seg.start) }
+                                                        GlassPill("✎", pal.accentAmber, pal) { editingSegIdx = idx; editingSegVal = seg.text }
+                                                        GlassPill("⧉", pal.accentEmerald, pal) { onCopy(seg.text) }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {
+                                InteractiveParagraphView(
+                                    words = words,
+                                    rawTranscript = transcriptText,
+                                    shownText = shownText,
+                                    romanize = romanize,
+                                    fontSize = fontSize,
+                                    isRecording = isRecording,
+                                    autoScroll = autoScroll,
+                                    isPlaying = isPlaying,
+                                    playerPosSec = playerPosSec,
+                                    playerDurSec = playerDurSec,
+                                    pal = pal,
+                                    onSeekSec = onSeekSec,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Export Row (Copy Format Selector + Share + Save-to-File)
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassPill("Copy", Color.White, pal, active = true) { onCopy(copyFormat) }
+                    val nextCopy = when (copyFormat) { "plain" -> "timed"; "timed" -> "md"; else -> "plain" }
+                    GlassPill(copyFormat.uppercase(), pal.accentViolet, pal) { onSelectCopyFormat(nextCopy) }
+                    GlassPill("★ Save", pal.accentAmber, pal, onClick = onSaveHistory)
+                    listOf("txt" to ".TXT", "srt" to ".SRT", "vtt" to ".VTT", "lrc" to ".LRC", "md" to ".MD", "json" to ".JSON").forEach { (ext, lbl) ->
+                        val tint = when (ext) {
+                            "txt" -> pal.accentCyan; "srt" -> pal.accentAmber; "vtt" -> pal.accentEmerald
+                            "lrc" -> pal.accentRose; "md" -> pal.accentViolet; else -> pal.accentCyan
+                        }
+                        GlassPill(lbl, tint, pal) { onExportExt(ext, true) }
+                    }
+                }
             }
         }
 
-        // Settings Dialog (Includes In-App Updater: Latest & All Older Versions!)
+        // ---------------- Live Caption / Teleprompter Overlay ----------------
+        if (showTeleprompter) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (tpObsMode) Color(0xFF00FF00) else Color(0xE8020612))
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(16.dp),
+            ) {
+                Column(Modifier.fillMaxSize()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        GlassPill(if (isRecording) "● LIVE CAPTION" else "CAPTION VIEW", Color.White, pal, active = true) {}
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlassPill("OBS", if (tpObsMode) Color.White else pal.accentEmerald, pal, active = tpObsMode) { tpObsMode = !tpObsMode }
+                            GlassPill("✕ Exit", pal.accentRose, pal) { showTeleprompter = false }
+                        }
+                    }
+                    Slider(value = tpSize, onValueChange = { tpSize = it }, valueRange = 20f..64f)
+                    Box(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), contentAlignment = Alignment.BottomCenter) {
+                        Text(
+                            shownText.ifBlank { "Waiting for speech… / बोलना शुरू करें…" }.takeLast(450),
+                            color = if (tpObsMode) Color.Black else Color.White,
+                            fontSize = tpSize.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            lineHeight = (tpSize * 1.4f).sp,
+                        )
+                    }
+                }
+            }
+        }
+
+        // ---------------- Settings & Updates Dialog ----------------
         if (showSettings) {
             AlertDialog(
                 onDismissRequest = { showSettings = false },
-                containerColor = if (isDark) Color(0xF2080E1C) else Color(0xF8FFFFFF),
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
                 title = {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("⚙ Settings & Updates", color = pal.accentCyan, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-                        Text("v${BuildConfig.VERSION_NAME}", color = pal.accentEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("⚙ Settings & Updates", color = pal.accentCyan, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        Text("v${BuildConfig.VERSION_NAME}", color = pal.accentEmerald, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                     }
                 },
                 text = {
-                    Column(
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
-                    ) {
-                        // ---- APP UPDATES & ALL OLDER VERSIONS ----
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
+                        // APP UPDATES & ALL VERSIONS
                         Text("APP UPDATES & ALL VERSIONS", color = pal.accentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                         GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(
-                                    "Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})",
-                                    color = pal.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
-                                )
-                                Text("Repo: ${AppUpdater.REPO}", color = pal.textSecondary, fontSize = 11.sp)
-                                GlassPill("📄 What's New in v${BuildConfig.VERSION_NAME}", pal.accentCyan, pal) {
-                                    viewingRelease = releases.firstOrNull {
-                                        it.tag.removePrefix("v") == BuildConfig.VERSION_NAME
-                                    } ?: AppRelease(
-                                        tag = "v${BuildConfig.VERSION_NAME}",
-                                        name = "TinyASR Studio v${BuildConfig.VERSION_NAME}",
-                                        publishedAt = "Installed",
-                                        notes = "• Offline Hindi (hi, hi-Deva) & English (en) TinyASR INT4 + Silero VAD + tinylid + tinypar\n" +
-                                                "• Liquid Glass UI (Dark Black & Light White modes) + Silk Wave backdrop\n" +
-                                                "• Live Record / Upload / Re-run / Remove / Waveform timeline\n" +
-                                                "• Paragraph / Segments (copy per line) / Edit views + Search & Replace\n" +
-                                                "• Devanagari ↔ Roman Hinglish converter (अ↔A) + Smart Cleanup (No Fillers / Fix Spaces / ।↔.)\n" +
-                                                "• Transcript Insights (WPM, chars, HI/EN mix, top words) + Saved History\n" +
-                                                "• Context Biasing + CPU Threads + tinypar toggle + Free RAM\n" +
-                                                "• Exports: Copy, .TXT, .SRT, .VTT, .LRC, .MD, .JSON\n" +
-                                                "• In-App Updater (Latest & All Older Versions) + Clean Downloaded APKs\n" +
-                                                "• Consistent signing keystore for conflict-free updates\n" +
-                                                "• MIC fallback, MediaCodec guards, 8× lower live RAM & Crash Log Viewer",
-                                        apkUrl = "",
-                                        apkName = "",
-                                        apkSizeBytes = 0L,
-                                        isLatest = false,
-                                    )
+                                Text("Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    GlassPill("↗ Share App Link", pal.accentEmerald, pal) { onShareAppLink(null) }
+                                    GlassPill("⧉ Copy Link", pal.accentCyan, pal) { onCopyAppLink(null) }
                                 }
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                ) {
-                                    Text(
-                                        "Cached: $cachedApksCount APK (${AppUpdater.formatMb(cachedApksBytes)})",
-                                        color = pal.textSecondary,
-                                        fontSize = 11.sp,
-                                    )
-                                    GlassPill("🗑 Clean APKs", pal.accentRose, pal, onClick = onCleanApks)
+                                GlassPill("📄 What's New in v${BuildConfig.VERSION_NAME}", pal.accentCyan, pal) {
+                                    viewingRelease = releases.firstOrNull { it.tag.removePrefix("v") == BuildConfig.VERSION_NAME }
+                                        ?: AppRelease(
+                                            tag = "v${BuildConfig.VERSION_NAME}", name = "TinyASR Studio v${BuildConfig.VERSION_NAME}", publishedAt = "Installed",
+                                            notes = "• Collapsible Liquid Glass Sidebar (Left ↔ Right Swipe Gesture + ☰ Menu)\n• Shareable App Download Link (Latest & Any Older Version APK + Copy Link)\n• Custom Adaptive App Logo (Liquid Glass Mic + Silk Waves)\n• Ultra-Lite Performance Defaults (B1 Fast, 3T, Low-CPU Live, Static Waves = ~0% idle GPU)\n• LazyColumn Segments + Isolated Waveform/Word Highlight (O(log N) binary search)\n• WhatsApp / Telegram Voice Note Direct Share-To\n• Background / Screen-Off Recording (Foreground Service + Stop notification)\n• Live Recording Pause / Resume + Keep Screen On + Auto-Scroll toggles\n• Tap-to-Play Word Highlighting inside Paragraph View\n• Labeled Replace & ✕ Remove buttons in Player bar\n• Custom Find-Replace Dictionary Auto-Fix Rules (auto-applied + Undo)\n• Batch Queue Offline .ZIP Export + Per-File Lang + Retry + Merge All\n• Auto-Delete Old Cache + Optional 24h Auto-Check Updates badge\n• R8 Code & Resource Shrinking + Streaming Low-RAM Audio Decoder",
+                                            apkUrl = "", apkName = "", apkSizeBytes = 0L, isLatest = false,
+                                        )
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text("Cached: $cachedApksCount APK (${AppUpdater.formatMb(cachedApksBytes)})", color = pal.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                    GlassPill("🗑 Clean", pal.accentRose, pal, onClick = onCleanApks)
                                 }
                                 Button(
                                     onClick = onCheckUpdates,
@@ -399,65 +784,37 @@ fun StudioScreen(
                                     shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier.fillMaxWidth().height(38.dp),
                                 ) {
-                                    Text(if (checkingUpdates) "Checking GitHub Releases…" else "↻ Check Latest & Older Versions", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Text(if (checkingUpdates) "Checking…" else "↻ Check Latest & Older Versions", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                 }
-
-                                if (updateError != null) {
-                                    Text("Error: $updateError", color = pal.accentRose, fontSize = 11.sp)
-                                }
-
+                                if (updateError != null) Text("Error: $updateError", color = pal.accentRose, fontSize = 11.sp)
                                 if (releases.isNotEmpty()) {
                                     val latest = releases.first()
                                     val hasNewer = AppUpdater.isNewerTag(latest.tag, BuildConfig.VERSION_NAME)
                                     HorizontalDivider(color = pal.glassBorder)
-                                    Text(
-                                        if (hasNewer) "🆕 Latest Update Available: ${latest.tag}" else "✅ Latest Version: ${latest.tag}",
-                                        color = if (hasNewer) pal.accentEmerald else pal.accentCyan,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Text(
-                                        "${latest.publishedAt} · ${AppUpdater.formatMb(latest.apkSizeBytes)}",
-                                        color = pal.textSecondary,
-                                        fontSize = 11.sp,
-                                    )
-                                    Text(latest.notes.take(120) + if (latest.notes.length > 120) "…" else "", color = pal.textSecondary, fontSize = 11.sp, lineHeight = 15.sp)
-
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                    Text(if (hasNewer) "🆕 Latest: ${latest.tag}" else "✅ Latest: ${latest.tag}", color = if (hasNewer) pal.accentEmerald else pal.accentCyan, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         GlassPill("📄 Changes", pal.accentCyan, pal) { viewingRelease = latest }
+                                        GlassPill("↗ Share", pal.accentAmber, pal) { onShareAppLink(latest) }
                                         if (downloadingTag == latest.tag) {
-                                            Text("Downloading ${(downloadProgress * 100).toInt()}%", color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterVertically))
+                                            Text("${(downloadProgress * 100).toInt()}%", color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterVertically))
                                         } else {
-                                            GlassPill(if (hasNewer) "⬇ Update" else "↻ Re-install", pal.accentEmerald, pal) {
-                                                onInstallRelease(latest)
-                                            }
+                                            GlassPill(if (hasNewer) "⬇ Update" else "↻ Re-install", pal.accentEmerald, pal) { onInstallRelease(latest) }
                                         }
                                     }
-                                    if (downloadingTag == latest.tag) {
-                                        LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
-                                    }
-
-                                    // All Older Versions List (click to read changes OR download/install!)
+                                    if (downloadingTag == latest.tag) LinearProgressIndicator(progress = { downloadProgress }, modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape))
                                     val older = releases.drop(1)
                                     if (older.isNotEmpty()) {
-                                        Spacer(Modifier.height(4.dp))
-                                        Text("OLDER VERSIONS (${older.size}) — Tap to read changes", color = pal.accentViolet, fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
+                                        Text("OLDER VERSIONS (${older.size}) — Tap to read", color = pal.accentViolet, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                         older.forEach { rel ->
                                             GlassCard(pal, Modifier.fillMaxWidth().clickable { viewingRelease = rel }, RoundedCornerShape(10.dp)) {
-                                                Row(
-                                                    Modifier.fillMaxWidth().padding(horizontal = 9.dp, vertical = 7.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                ) {
+                                                Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                                     Column(Modifier.weight(1f)) {
-                                                        Text("${rel.tag}  📄", color = pal.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                                                        Text("${rel.publishedAt} · ${AppUpdater.formatMb(rel.apkSizeBytes)}", color = pal.textSecondary, fontSize = 10.5.sp)
+                                                        Text("${rel.tag} 📄", color = pal.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                                        Text("${rel.publishedAt} · ${AppUpdater.formatMb(rel.apkSizeBytes)}", color = pal.textSecondary, fontSize = 10.sp)
                                                     }
-                                                    if (downloadingTag == rel.tag) {
-                                                        Text("${(downloadProgress * 100).toInt()}%", color = pal.accentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                                    } else {
-                                                        GlassPill("⬇ Install", pal.accentCyan, pal) { onInstallRelease(rel) }
-                                                    }
+                                                    GlassPill("↗", pal.accentAmber, pal) { onShareAppLink(rel) }
+                                                    if (downloadingTag == rel.tag) Text("${(downloadProgress * 100).toInt()}%", color = pal.accentCyan, fontSize = 11.sp)
+                                                    else GlassPill("⬇", pal.accentCyan, pal) { onInstallRelease(rel) }
                                                 }
                                             }
                                         }
@@ -466,36 +823,109 @@ fun StudioScreen(
                             }
                         }
 
+                        // ENGINE & PERFORMANCE
                         HorizontalDivider(color = pal.glassBorder)
-                        Text("ENGINE & SUBTITLES", color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("CPU Threads: ${threads.toInt()}", color = pal.textPrimary, fontSize = 12.5.sp)
-                        Slider(value = threads, onValueChange = { threads = it; onUpdateThreads(it.toInt()) }, valueRange = 1f..4f, steps = 2)
-                        Text("SRT Max Chars: ${srtCharsLocal.toInt()}", color = pal.textPrimary, fontSize = 12.5.sp)
-                        Slider(value = srtCharsLocal, onValueChange = { srtCharsLocal = it; onUpdateSrtChars(it.toInt()) }, valueRange = 24f..80f)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Paragraph Splitting (tinypar)", color = pal.textPrimary, fontSize = 12.5.sp)
-                            Switch(checked = tinypar, onCheckedChange = { tinypar = it; onToggleTinypar(it) })
+                        Text("ENGINE & PERFORMANCE", color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("CPU Threads: $threads (higher = faster)", color = pal.textPrimary, fontSize = 12.sp)
+                        Slider(value = threads.toFloat(), onValueChange = { onUpdateThreads(it.toInt()) }, valueRange = 1f..4f, steps = 2)
+                        Text("Auto Hindi Script: $autoHiScript", color = pal.textPrimary, fontSize = 12.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlassPill("hi (HI+EN)", if (autoHiScript == "hi") Color.White else pal.accentAmber, pal, active = autoHiScript == "hi") { onSelectAutoHiScript("hi") }
+                            GlassPill("hi-Deva (शुद्ध)", if (autoHiScript == "hi-Deva") Color.White else pal.accentRose, pal, active = autoHiScript == "hi-Deva") { onSelectAutoHiScript("hi-Deva") }
+                        }
+                        SettingToggle("Paragraph Splitting (tinypar)", tinypar, pal, onToggleTinypar)
+                        SettingToggle("Low-CPU Live Mode", lowCpu, pal, onToggleLowCpu)
+                        SettingToggle("Silence Auto-Pause (3s)", silencePause, pal, onToggleSilencePause)
+                        SettingToggle("Auto-Save Draft", autoDraft, pal, onToggleAutoDraft)
+                        SettingToggle("Auto-Scroll Live Transcript", autoScroll, pal, onToggleAutoScroll)
+                        SettingToggle("Keep Screen On", keepScreenOn, pal, onToggleKeepScreenOn)
+                        SettingToggle("Auto-Delete Old Cache", autoCleanCache, pal, onToggleAutoCleanCache)
+                        SettingToggle("Auto-Check Updates (24h)", autoCheckUpdates, pal, onToggleAutoCheckUpdates)
+                        Text("SRT Max Chars: $srtChars", color = pal.textPrimary, fontSize = 12.sp)
+                        Slider(value = srtChars.toFloat(), onValueChange = { onUpdateSrtChars(it.toInt()) }, valueRange = 24f..80f)
+
+                        // CUSTOM FIND-REPLACE DICTIONARY
+                        HorizontalDivider(color = pal.glassBorder)
+                        Text("CUSTOM DICTIONARY AUTO-FIX", color = pal.accentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        var dictFrom by remember { mutableStateOf("") }
+                        var dictTo by remember { mutableStateOf("") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            OutlinedTextField(value = dictFrom, onValueChange = { dictFrom = it }, label = { Text("Wrong", fontSize = 10.sp) }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(value = dictTo, onValueChange = { dictTo = it }, label = { Text("Fix", fontSize = 10.sp) }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlassPill("+ Add Rule", pal.accentEmerald, pal) {
+                                if (dictFrom.isNotBlank()) { onAddDictionaryRule(dictFrom, dictTo); dictFrom = ""; dictTo = "" }
+                            }
+                            if (dictionaryRules.isNotEmpty()) GlassPill("Apply Now", pal.accentCyan, pal, onClick = onApplyDictionaryNow)
+                        }
+                        dictionaryRules.forEachIndexed { idx, r ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("${r.from}  →  ${r.to}", color = pal.textSecondary, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                                GlassPill("✕", pal.accentRose, pal) { onDeleteDictionaryRule(idx) }
+                            }
                         }
 
+                        // MODEL PACKS
                         HorizontalDivider(color = pal.glassBorder)
-                        Text("CONTEXT BIASING", color = pal.accentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                        OutlinedTextField(value = ctxTitle, onValueChange = { ctxTitle = it }, label = { Text("Title / Speaker") }, singleLine = true)
-                        OutlinedTextField(value = ctxDesc, onValueChange = { ctxDesc = it }, label = { Text("Keywords / Names") })
-                        OutlinedTextField(value = ctxCaption, onValueChange = { ctxCaption = it }, label = { Text("Caption Note") }, singleLine = true)
-                        Text("Bias Score: %.1f".format(ctxScore), color = pal.textPrimary, fontSize = 12.5.sp)
-                        Slider(value = ctxScore, onValueChange = { ctxScore = it }, valueRange = 0f..4f)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { onApplyContext(ctxTitle, ctxDesc, ctxCaption, ctxScore) }) { Text("Apply Bias") }
-                            TextButton(onClick = { onFreeRam() }) { Text("Free RAM", color = pal.accentRose) }
+                        Text("MODEL PACKS (HI & EN ONLY)", color = pal.accentEmerald, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("Hindi: ${if (hiLoaded) "Loaded ✓" else "Standby"} · English: ${if (enLoaded) "Loaded ✓" else "Standby"} · LID: ${if (lidLoaded) "Loaded ✓" else "Standby"}", color = pal.textSecondary, fontSize = 11.5.sp)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlassPill("Preload HI+EN", pal.accentEmerald, pal, onClick = onPreloadBoth)
+                            GlassPill("Free RAM", pal.accentRose, pal, onClick = onFreeRam)
                         }
 
+                        // CONTEXT BIASING + SAVED PROFILES
+                        HorizontalDivider(color = pal.glassBorder)
+                        Text("CONTEXT BIASING & PROFILES", color = pal.accentAmber, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        if (profiles.isNotEmpty()) {
+                            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                profiles.forEachIndexed { idx, p ->
+                                    GlassPill(p.name, pal.accentCyan, pal) {
+                                        cTitle = p.title; cDesc = p.desc; cCaption = p.caption; cScore = p.score
+                                        onApplyContext(p.title, p.desc, p.caption, p.score)
+                                    }
+                                    GlassPill("✕", pal.accentRose, pal) { onDeleteProfile(idx) }
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedTextField(value = profileName, onValueChange = { profileName = it }, label = { Text("Profile name", fontSize = 11.sp) }, singleLine = true, modifier = Modifier.weight(1f))
+                            GlassPill("Save", pal.accentEmerald, pal) {
+                                if (profileName.isNotBlank()) { onSaveProfile(profileName, cTitle, cDesc, cCaption, cScore); profileName = "" }
+                            }
+                        }
+                        OutlinedTextField(value = cTitle, onValueChange = { cTitle = it }, label = { Text("Title / Speaker") }, singleLine = true)
+                        OutlinedTextField(value = cDesc, onValueChange = { cDesc = it }, label = { Text("Keywords / Names") })
+                        OutlinedTextField(value = cCaption, onValueChange = { cCaption = it }, label = { Text("Caption Note") }, singleLine = true)
+                        Text("Bias Score: %.1f".format(cScore), color = pal.textPrimary, fontSize = 12.sp)
+                        Slider(value = cScore, onValueChange = { cScore = it }, valueRange = 0f..4f)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            GlassPill("Apply Bias", pal.accentEmerald, pal) { onApplyContext(cTitle, cDesc, cCaption, cScore) }
+                            GlassPill("Clear Bias", pal.accentRose, pal) { cTitle = ""; cDesc = ""; cCaption = ""; onClearContext() }
+                        }
+
+                        // LIQUID GLASS APPEARANCE
+                        HorizontalDivider(color = pal.glassBorder)
+                        Text("LIQUID GLASS APPEARANCE", color = pal.accentViolet, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("emerald" to "Emerald", "crystal" to "Crystal", "ocean" to "Ocean", "sunset" to "Sunset", "steel" to "Steel").forEach { (id, lbl) ->
+                                GlassPill(lbl, if (themePreset == id) Color.White else pal.accentCyan, pal, active = themePreset == id) { onSelectPreset(id) }
+                            }
+                        }
+                        Text("Glass Opacity: ${(glassAlpha * 100).toInt()}%", color = pal.textPrimary, fontSize = 12.sp)
+                        Slider(value = glassAlpha, onValueChange = onChangeAlpha, valueRange = 0.04f..0.40f)
+                        SettingToggle("Animated Silk Waves", animateWaves, pal, onToggleAnimateWaves)
+                        GlassPill("Reset All Defaults", pal.accentRose, pal, onClick = onResetSettings)
+
+                        // CRASH DIAGNOSTICS
                         if (!lastCrashLog.isNullOrBlank()) {
                             HorizontalDivider(color = pal.glassBorder)
                             Text("CRASH DIAGNOSTICS", color = pal.accentRose, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                             GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(10.dp)) {
-                                Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(lastCrashLog.take(360), color = pal.textSecondary, fontSize = 10.sp, lineHeight = 13.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Text(lastCrashLog.take(360), color = pal.textSecondary, fontSize = 10.sp)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         GlassPill("Copy Log", pal.accentCyan, pal, onClick = onCopyCrashLog)
                                         GlassPill("Clear", pal.accentRose, pal, onClick = onClearCrashLog)
                                     }
@@ -508,58 +938,48 @@ fun StudioScreen(
             )
         }
 
-        // Release Changelog Reader Dialog (Click any version to see full changes!)
+        // Release Changelog Reader
         viewingRelease?.let { rel ->
             AlertDialog(
                 onDismissRequest = { viewingRelease = null },
                 containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
                 title = {
                     Column {
-                        Text("📄 What's New — ${rel.tag}", color = pal.accentCyan, fontWeight = FontWeight.ExtraBold, fontSize = 16.5.sp)
-                        Text(
-                            if (rel.apkSizeBytes > 0) "${rel.publishedAt} · ${AppUpdater.formatMb(rel.apkSizeBytes)}" else rel.publishedAt,
-                            color = pal.accentEmerald,
-                            fontSize = 11.5.sp,
-                        )
+                        Text("📄 What's New — ${rel.tag}", color = pal.accentCyan, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                        Text(if (rel.apkSizeBytes > 0) "${rel.publishedAt} · ${AppUpdater.formatMb(rel.apkSizeBytes)}" else rel.publishedAt, color = pal.accentEmerald, fontSize = 11.sp)
                     }
                 },
                 text = {
-                    Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(rel.notes.ifBlank { "No changelog provided for this version." }, color = pal.textPrimary, fontSize = 13.sp, lineHeight = 20.sp)
+                    Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                        Text(rel.notes.ifBlank { "No changelog." }, color = pal.textPrimary, fontSize = 12.5.sp, lineHeight = 19.sp)
                     }
                 },
                 confirmButton = {
-                    if (rel.apkUrl.isNotBlank()) {
-                        TextButton(onClick = { onInstallRelease(rel); viewingRelease = null }) {
-                            Text("⬇ Download & Install", color = pal.accentEmerald, fontWeight = FontWeight.Bold)
-                        }
-                    } else {
-                        TextButton(onClick = { viewingRelease = null }) { Text("Close") }
-                    }
+                    if (rel.apkUrl.isNotBlank()) TextButton(onClick = { onInstallRelease(rel); viewingRelease = null }) { Text("⬇ Download & Install", color = pal.accentEmerald) }
+                    else TextButton(onClick = { viewingRelease = null }) { Text("Close") }
                 },
                 dismissButton = {
-                    if (rel.apkUrl.isNotBlank()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (rel.apkUrl.isNotBlank()) TextButton(onClick = { onShareAppLink(rel) }) { Text("↗ Share", color = pal.accentAmber) }
                         TextButton(onClick = { viewingRelease = null }) { Text("Close") }
                     }
                 },
             )
         }
 
-        // Insights / Stats Dialog
+        // Stats Dialog
         if (showStats) {
             val st = ExportHelper.computeStats(transcriptText, durationSec)
             AlertDialog(
                 onDismissRequest = { showStats = false },
-                containerColor = if (isDark) Color(0xF2080E1C) else Color(0xF8FFFFFF),
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
                 title = { Text("📊 Transcript Insights", color = pal.accentCyan, fontWeight = FontWeight.Bold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Words: ${st.words}  ·  Chars: ${st.chars} (${st.charsNoSpace} no space)", color = pal.textPrimary, fontSize = 13.sp)
-                        Text("Speed: ${st.wpm} WPM  ·  Sentences: ${st.sentences}  ·  ~${st.readMin} min read", color = pal.accentEmerald, fontSize = 13.sp)
+                        Text("Words: ${st.words} · Chars: ${st.chars} (${st.charsNoSpace} no space)", color = pal.textPrimary, fontSize = 13.sp)
+                        Text("Speed: ${st.wpm} WPM · Sentences: ${st.sentences} · ~${st.readMin} min read", color = pal.accentEmerald, fontSize = 13.sp)
                         Text("Script Mix: Hindi ${st.hiPct}% / English ${st.enPct}%", color = pal.accentAmber, fontSize = 13.sp)
-                        if (st.topWords.isNotEmpty()) {
-                            Text("Top Words: " + st.topWords.joinToString(", ") { "${it.first} ×${it.second}" }, color = pal.accentViolet, fontSize = 12.5.sp)
-                        }
+                        if (st.topWords.isNotEmpty()) Text("Top Words: " + st.topWords.joinToString(", ") { "${it.first} ×${it.second}" }, color = pal.accentViolet, fontSize = 12.sp)
                     }
                 },
                 confirmButton = { TextButton(onClick = { showStats = false }) { Text("Close") } },
@@ -570,10 +990,10 @@ fun StudioScreen(
         if (showHistory) {
             AlertDialog(
                 onDismissRequest = { showHistory = false },
-                containerColor = if (isDark) Color(0xF2080E1C) else Color(0xF8FFFFFF),
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
                 title = {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("◷ Saved History", color = pal.accentAmber, fontWeight = FontWeight.Bold)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("◷ Saved History", color = pal.accentAmber, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         TextButton(onClick = onClearHistory) { Text("Clear", color = pal.accentRose) }
                     }
                 },
@@ -582,7 +1002,7 @@ fun StudioScreen(
                         if (historyItems.isEmpty()) Text("No saved transcripts yet.", color = pal.textSecondary, fontSize = 13.sp)
                         historyItems.forEach { item ->
                             GlassCard(pal, Modifier.fillMaxWidth().clickable { onRestoreHistory(item); showHistory = false }, RoundedCornerShape(12.dp)) {
-                                Text(item.take(140), color = pal.textPrimary, fontSize = 12.5.sp, modifier = Modifier.padding(10.dp))
+                                Text(item.take(150), color = pal.textPrimary, fontSize = 12.5.sp, modifier = Modifier.padding(10.dp))
                             }
                         }
                     }
@@ -591,16 +1011,358 @@ fun StudioScreen(
             )
         }
     }
+    }
+    }
+}
+
+@Composable
+private fun StudioSidebarContent(
+    pal: GlassPalette,
+    isDark: Boolean,
+    activeTab: String,
+    batchCount: Int,
+    themePreset: String,
+    glassAlpha: Float,
+    animateWaves: Boolean,
+    fontSize: Float,
+    langMode: String,
+    autoHiScript: String,
+    beam: Int,
+    threads: Int,
+    lowCpu: Boolean,
+    tinypar: Boolean,
+    silencePause: Boolean,
+    autoDraft: Boolean,
+    keepScreenOn: Boolean,
+    autoScroll: Boolean,
+    autoCleanCache: Boolean,
+    autoCheckUpdates: Boolean,
+    hasNewUpdateBadge: Boolean,
+    srtChars: Int,
+    hiLoaded: Boolean,
+    enLoaded: Boolean,
+    lidLoaded: Boolean,
+    onClose: () -> Unit,
+    onSelectTab: (String) -> Unit,
+    onToggleTheme: () -> Unit,
+    onSelectPreset: (String) -> Unit,
+    onChangeAlpha: (Float) -> Unit,
+    onChangeFontSize: (Float) -> Unit,
+    onToggleAnimateWaves: (Boolean) -> Unit,
+    onSelectLang: (String) -> Unit,
+    onSelectAutoHiScript: (String) -> Unit,
+    onToggleBeam: () -> Unit,
+    onUpdateThreads: (Int) -> Unit,
+    onUpdateSrtChars: (Int) -> Unit,
+    onToggleTinypar: (Boolean) -> Unit,
+    onToggleLowCpu: (Boolean) -> Unit,
+    onToggleSilencePause: (Boolean) -> Unit,
+    onToggleAutoDraft: (Boolean) -> Unit,
+    onToggleKeepScreenOn: (Boolean) -> Unit,
+    onToggleAutoScroll: (Boolean) -> Unit,
+    onToggleAutoCleanCache: (Boolean) -> Unit,
+    onToggleAutoCheckUpdates: (Boolean) -> Unit,
+    onPickFile: () -> Unit,
+    onOpenTeleprompter: () -> Unit,
+    onOpenStats: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onShareAppLink: () -> Unit,
+    onCopyAppLink: () -> Unit,
+    onPreloadBoth: () -> Unit,
+    onFreeRam: () -> Unit,
+    onResetSettings: () -> Unit,
+) {
+    ModalDrawerSheet(
+        modifier = Modifier.fillMaxWidth(0.84f).widthIn(max = 330.dp),
+        drawerContainerColor = if (isDark) Color(0xEE060B16) else Color(0xF5FFFFFF),
+        drawerContentColor = pal.textPrimary,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            // Sidebar Brand Header
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                Column(Modifier.weight(1f)) {
+                    Text("TinyASR Studio", color = pal.accentCyan, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
+                    Text("v${BuildConfig.VERSION_NAME} • HI & EN Offline • ${threads}T", color = pal.accentEmerald, fontSize = 10.5.sp)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    GlassPill(if (isDark) "☀" else "☾", pal.accentAmber, pal, onClick = onToggleTheme)
+                    GlassPill("✕", pal.accentRose, pal, onClick = onClose)
+                }
+            }
+            Text("← Swipe left to close menu", color = pal.textSecondary, fontSize = 10.sp)
+            HorizontalDivider(color = pal.glassBorder)
+
+            // Share App Download Link Card
+            Text("SHARE APP WITH FRIENDS", color = pal.accentEmerald, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+            GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(14.dp)) {
+                Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Share direct APK download link so anyone can install & use offline.", color = pal.textSecondary, fontSize = 11.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        GlassPill("↗ Share Link", Color.White, pal, active = true, onClick = onShareAppLink)
+                        GlassPill("⧉ Copy URL", pal.accentCyan, pal, onClick = onCopyAppLink)
+                    }
+                }
+            }
+
+            // Quick Navigation
+            HorizontalDivider(color = pal.glassBorder)
+            Text("NAVIGATION & TOOLS", color = pal.accentCyan, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                GlassPill("Studio", if (activeTab == "studio") Color.White else pal.accentCyan, pal, active = activeTab == "studio") { onSelectTab("studio") }
+                GlassPill(if (batchCount == 0) "Batch" else "Batch ($batchCount)", if (activeTab == "batch") Color.White else pal.accentViolet, pal, active = activeTab == "batch") { onSelectTab("batch") }
+                GlassPill("Upload", pal.accentEmerald, pal, onClick = onPickFile)
+            }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                GlassPill("📺 Caption", pal.accentEmerald, pal, onClick = onOpenTeleprompter)
+                GlassPill("📊 Stats", pal.accentCyan, pal, onClick = onOpenStats)
+                GlassPill("◷ History", pal.accentAmber, pal, onClick = onOpenHistory)
+            }
+            GlassPill(
+                if (hasNewUpdateBadge) "⚙ Updates • Profiles • Dictionary (NEW!)" else "⚙ Full Settings, Profiles & Updates",
+                if (hasNewUpdateBadge) Color.White else pal.accentViolet,
+                pal,
+                active = hasNewUpdateBadge,
+                onClick = onOpenSettings,
+            )
+
+            // Language & Engine Controls
+            HorizontalDivider(color = pal.glassBorder)
+            Text("LANGUAGE & ENGINE", color = pal.accentAmber, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf("auto" to "Auto", "hi" to "हिन्दी+EN", "hi-Deva" to "देवनागरी", "en" to "English").forEach { (code, lbl) ->
+                    GlassPill(lbl, if (langMode == code) Color.White else pal.accentEmerald, pal, active = langMode == code) { onSelectLang(code) }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlassPill("hi (HI+EN)", if (autoHiScript == "hi") Color.White else pal.accentAmber, pal, active = autoHiScript == "hi") { onSelectAutoHiScript("hi") }
+                GlassPill("hi-Deva", if (autoHiScript == "hi-Deva") Color.White else pal.accentRose, pal, active = autoHiScript == "hi-Deva") { onSelectAutoHiScript("hi-Deva") }
+                GlassPill(if (beam <= 1) "⚡ B1 Fast" else "🎯 B$beam", pal.accentCyan, pal, onClick = onToggleBeam)
+            }
+            Text("CPU Threads: $threads", color = pal.textPrimary, fontSize = 11.5.sp)
+            Slider(value = threads.toFloat(), onValueChange = { onUpdateThreads(it.toInt()) }, valueRange = 1f..4f, steps = 2)
+            Text("SRT Max Chars: $srtChars", color = pal.textPrimary, fontSize = 11.5.sp)
+            Slider(value = srtChars.toFloat(), onValueChange = { onUpdateSrtChars(it.toInt()) }, valueRange = 24f..80f)
+
+            // All Feature & Performance Toggles
+            HorizontalDivider(color = pal.glassBorder)
+            Text("ALL OPTIONS & PERFORMANCE", color = pal.accentEmerald, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+            SettingToggle("Paragraph Splitting (tinypar)", tinypar, pal, onToggleTinypar)
+            SettingToggle("Low-CPU Live Mode", lowCpu, pal, onToggleLowCpu)
+            SettingToggle("Silence Auto-Pause (3s)", silencePause, pal, onToggleSilencePause)
+            SettingToggle("Auto-Save Draft", autoDraft, pal, onToggleAutoDraft)
+            SettingToggle("Auto-Scroll Live Transcript", autoScroll, pal, onToggleAutoScroll)
+            SettingToggle("Keep Screen On", keepScreenOn, pal, onToggleKeepScreenOn)
+            SettingToggle("Auto-Delete Old Cache", autoCleanCache, pal, onToggleAutoCleanCache)
+            SettingToggle("Auto-Check Updates (24h)", autoCheckUpdates, pal, onToggleAutoCheckUpdates)
+            SettingToggle("Animated Silk Waves", animateWaves, pal, onToggleAnimateWaves)
+
+            // Appearance & Theme Presets
+            HorizontalDivider(color = pal.glassBorder)
+            Text("APPEARANCE & TEXT", color = pal.accentViolet, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf("emerald" to "Emerald", "crystal" to "Crystal", "ocean" to "Ocean", "sunset" to "Sunset", "steel" to "Steel").forEach { (id, lbl) ->
+                    GlassPill(lbl, if (themePreset == id) Color.White else pal.accentCyan, pal, active = themePreset == id) { onSelectPreset(id) }
+                }
+            }
+            Text("Glass Opacity: ${(glassAlpha * 100).toInt()}%", color = pal.textPrimary, fontSize = 11.5.sp)
+            Slider(value = glassAlpha, onValueChange = onChangeAlpha, valueRange = 0.04f..0.40f)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Text Size: ${fontSize.toInt()}sp", color = pal.textPrimary, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                GlassPill("A−", pal.accentViolet, pal) { onChangeFontSize((fontSize - 1f).coerceAtLeast(12f)) }
+                GlassPill("A+", pal.accentViolet, pal) { onChangeFontSize((fontSize + 1f).coerceAtMost(28f)) }
+            }
+
+            // Model Packs & Maintenance
+            HorizontalDivider(color = pal.glassBorder)
+            Text("MODEL PACKS & RAM", color = pal.accentRose, fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+            Text("HI: ${if (hiLoaded) "✓" else "Standby"} · EN: ${if (enLoaded) "✓" else "Standby"} · LID: ${if (lidLoaded) "✓" else "Standby"}", color = pal.textSecondary, fontSize = 11.sp)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                GlassPill("Preload HI+EN", pal.accentEmerald, pal, onClick = onPreloadBoth)
+                GlassPill("Free RAM", pal.accentRose, pal, onClick = onFreeRam)
+                GlassPill("Reset", pal.accentAmber, pal, onClick = onResetSettings)
+            }
+            Spacer(Modifier.height(10.dp))
+        }
+    }
+}
+
+private fun fmtShort(sec: Double): String {
+    val s = sec.coerceAtLeast(0.0).toInt()
+    return "%02d:%02d".format(s / 60, s % 60)
+}
+
+@Composable
+private fun SilkWaveBackdrop(pal: GlassPalette, animate: Boolean) {
+    val phase = if (animate) {
+        val inf = rememberInfiniteTransition(label = "wave")
+        val p by inf.animateFloat(
+            initialValue = 0f,
+            targetValue = (Math.PI * 2).toFloat(),
+            animationSpec = infiniteRepeatable(tween(22000, easing = LinearEasing)),
+            label = "phase",
+        )
+        p
+    } else 0.4f
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val w = size.width
+        val h = size.height
+        val lines = 16
+        for (i in 0 until lines) {
+            val k = i.toFloat() / (lines - 1) - 0.5f
+            val path = Path()
+            for (s in 0..32) {
+                val u = s / 32f
+                val x = u * w
+                val cy = h * (0.68f - u * 0.44f) + sin(u * 5.0 + phase).toFloat() * h * 0.08f
+                val spread = sin(u * 3.8 + phase * 0.4f).toFloat() * h * 0.11f + cos(u * 2.1).toFloat() * h * 0.04f
+                val y = cy + k * spread * 1.85f
+                if (s == 0) path.moveTo(x, y) else path.lineTo(x, y)
+            }
+            drawPath(path, color = if (i % 2 == 0) pal.waveA else pal.waveB, style = Stroke(width = 1.5f))
+        }
+    }
+}
+
+@Composable
+private fun WaveformSeekBar(
+    waveform: List<Float>,
+    isRecording: Boolean,
+    playerPosSec: Double,
+    playerDurSec: Double,
+    pal: GlassPalette,
+    onSeekSec: (Double) -> Unit,
+) {
+    val playFrac = if (playerDurSec > 0.1) (playerPosSec / playerDurSec).toFloat().coerceIn(0f, 1f) else 0f
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(28.dp)
+            .pointerInput(playerDurSec) {
+                detectTapGestures { offset ->
+                    if (playerDurSec > 0.1) {
+                        val f = (offset.x / size.width).coerceIn(0f, 1f)
+                        onSeekSec(f * playerDurSec)
+                    }
+                }
+            }
+    ) {
+        val n = waveform.size.coerceAtLeast(1)
+        val bw = size.width / n
+        waveform.forEachIndexed { idx, v ->
+            val bh = (v * size.height).coerceAtLeast(3f)
+            val frac = idx.toFloat() / n
+            val barColor = when {
+                isRecording -> pal.accentRose
+                playFrac > 0f && frac <= playFrac -> pal.accentEmerald
+                else -> pal.accentCyan.copy(alpha = if (playFrac > 0f) 0.4f else 0.9f)
+            }
+            drawLine(
+                color = barColor,
+                start = Offset(idx * bw + bw / 2, (size.height - bh) / 2),
+                end = Offset(idx * bw + bw / 2, (size.height + bh) / 2),
+                strokeWidth = (bw * 0.56f).coerceAtLeast(2f),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InteractiveParagraphView(
+    words: List<WordToken>,
+    rawTranscript: String,
+    shownText: String,
+    romanize: Boolean,
+    fontSize: Float,
+    isRecording: Boolean,
+    autoScroll: Boolean,
+    isPlaying: Boolean,
+    playerPosSec: Double,
+    playerDurSec: Double,
+    pal: GlassPalette,
+    onSeekSec: (Double) -> Unit,
+) {
+    val pScroll = rememberScrollState()
+    LaunchedEffect(shownText, autoScroll) {
+        if (autoScroll && isRecording) pScroll.animateScrollTo(pScroll.maxValue)
+    }
+    val rawWordsMatch = remember(words.size, rawTranscript) {
+        words.isNotEmpty() && words.size <= 220 && ExportHelper.wordsToText(words) == rawTranscript
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(pScroll)) {
+        if (playerDurSec > 0.1 && rawWordsMatch) {
+            // O(log N) binary search active word lookup — butter-smooth on low-end GPUs!
+            val activeIdx = if (isPlaying) findActiveWordIndex(words, playerPosSec) else -1
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                words.forEachIndexed { idx, w ->
+                    if (w.text == "\n" || w.text == "\n\n") {
+                        Spacer(Modifier.fillMaxWidth().height(6.dp))
+                    } else {
+                        val isActive = idx == activeIdx
+                        val disp = remember(w.text, romanize) {
+                            if (romanize) ExportHelper.devanagariToRoman(w.text) else w.text
+                        }
+                        Text(
+                            text = disp,
+                            color = if (isActive) Color.White else pal.textPrimary,
+                            fontSize = fontSize.sp,
+                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Normal,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isActive) pal.accentCyan.copy(alpha = 0.6f) else Color.Transparent)
+                                .clickable { onSeekSec(w.start) }
+                                .padding(horizontal = 2.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(shownText, color = pal.textPrimary, fontSize = fontSize.sp, lineHeight = (fontSize * 1.58f).sp)
+        }
+    }
+}
+
+private fun findActiveWordIndex(words: List<WordToken>, posSec: Double): Int {
+    var lo = 0
+    var hi = words.lastIndex
+    var ans = -1
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        if (words[mid].start <= posSec) {
+            ans = mid
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
+    }
+    while (ans >= 0 && (words[ans].text == "\n" || words[ans].text == "\n\n")) ans--
+    return ans
+}
+
+@Composable
+private fun SettingToggle(label: String, checked: Boolean, pal: GlassPalette, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = pal.textPrimary, fontSize = 12.sp, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
 }
 
 @Composable
 private fun GlassCard(pal: GlassPalette, modifier: Modifier, shape: RoundedCornerShape, content: @Composable () -> Unit) {
-    Box(
-        modifier = modifier
-            .clip(shape)
-            .background(pal.glassFill)
-            .border(1.2.dp, pal.glassBorder, shape),
-    ) { content() }
+    Box(modifier = modifier.clip(shape).background(pal.glassFill).border(1.1.dp, pal.glassBorder, shape)) { content() }
 }
 
 @Composable
@@ -612,9 +1374,9 @@ private fun GlassPill(text: String, tint: Color, pal: GlassPalette, active: Bool
             .background(if (active) Brush.horizontalGradient(listOf(pal.accentCyan, pal.accentViolet)) else Brush.horizontalGradient(listOf(pal.glassFill, pal.glassFill)))
             .border(1.dp, if (active) Color.White else pal.glassBorder, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = tint, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = if (active) Color.White else tint, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
     }
 }

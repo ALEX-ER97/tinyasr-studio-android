@@ -1,13 +1,20 @@
 package com.tinyasr.studio
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.PlaybackParams
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,38 +22,104 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.tinyasr.studio.ui.BatchItemUi
 import com.tinyasr.studio.ui.StudioScreen
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import java.io.File
 import kotlin.math.abs
+
+private data class BatchEntry(
+    val id: Int,
+    val uri: Uri,
+    val name: String,
+    var langOverride: String = "auto",
+    var status: String = "queued",
+    var progress: Float = 0f,
+    var detectedLang: String = "",
+    var speedRtf: Double? = null,
+    var words: List<WordToken> = emptyList(),
+    var text: String = "",
+    var error: String? = null,
+)
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var engine: TinyAsrEngine
+    private lateinit var prefs: StudioPrefs
     private var lastPcm: FloatArray? = null
+    private var lastWavFile: File? = null
+    private var lastMediaUri: Uri? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var playerTicker: Job? = null
     private var recordJob: Job? = null
-    private val prefs by lazy { getSharedPreferences("tinyasr_studio_prefs", Context.MODE_PRIVATE) }
+    private var batchSeq = 0
+    private val batchEntries = mutableListOf<BatchEntry>()
 
+    // Persisted UI settings
     private var isDark = mutableStateOf(true)
+    private var themePreset = mutableStateOf("emerald")
+    private var glassAlpha = mutableStateOf(0.12f)
+    private var animateWaves = mutableStateOf(false)
+    private var fontSize = mutableStateOf(16f)
     private var langMode = mutableStateOf("auto")
-    private var beam = mutableStateOf(4)
-    private var romanize = mutableStateOf(false)
+    private var autoHiScript = mutableStateOf("hi")
+    private var beam = mutableStateOf(1)
+    private var threads = mutableStateOf(3)
+    private var lowCpu = mutableStateOf(true)
+    private var tinypar = mutableStateOf(true)
+    private var silencePause = mutableStateOf(false)
+    private var autoDraft = mutableStateOf(true)
+    private var keepScreenOn = mutableStateOf(true)
+    private var autoScroll = mutableStateOf(true)
+    private var autoCleanCache = mutableStateOf(true)
+    private var autoCheckUpdates = mutableStateOf(true)
+    private var hasNewUpdateBadge = mutableStateOf(false)
     private var srtChars = mutableStateOf(42)
+    private var copyFormat = mutableStateOf("plain")
+    private var romanize = mutableStateOf(false)
+    private var ctxTitle = mutableStateOf("")
+    private var ctxDesc = mutableStateOf("")
+    private var ctxCaption = mutableStateOf("")
+    private var ctxScore = mutableStateOf(1.5f)
+
+    // Runtime state
+    private var hiLoaded = mutableStateOf(false)
+    private var enLoaded = mutableStateOf(false)
+    private var lidLoaded = mutableStateOf(false)
     private var isRecording = mutableStateOf(false)
+    private var isRecPaused = mutableStateOf(false)
     private var status = mutableStateOf("Ready — Tap Record or Upload")
     private var speedRtf = mutableStateOf<Double?>(null)
     private var durationSec = mutableStateOf(0.0)
     private var progress = mutableStateOf(0f)
+    private var lidBadge = mutableStateOf<String?>(null)
     private var hasMedia = mutableStateOf(false)
+    private var hasWav = mutableStateOf(false)
     private var waveform = mutableStateOf(List(44) { 0.1f })
     private val words = mutableStateListOf<WordToken>()
     private var transcriptText = mutableStateOf("")
+    private val undoStack = mutableStateListOf<String>()
+    private val redoStack = mutableStateListOf<String>()
+    private var hasDraft = mutableStateOf(false)
     private val historyItems = mutableStateListOf<String>()
+    private val profiles = mutableStateListOf<ContextProfile>()
+    private val dictionaryRules = mutableStateListOf<DictionaryRule>()
+    private val batchUi = mutableStateListOf<BatchItemUi>()
+    private var batchRunning = mutableStateOf(false)
 
-    // In-App Updater state
+    // Player state
+    private var isPlaying = mutableStateOf(false)
+    private var playerPosSec = mutableStateOf(0.0)
+    private var playerDurSec = mutableStateOf(0.0)
+    private var playbackSpeed = mutableStateOf(1f)
+    private var isLooping = mutableStateOf(false)
+
+    // Updater & Crash log
     private val releases = mutableStateListOf<AppRelease>()
     private var checkingUpdates = mutableStateOf(false)
     private var updateError = mutableStateOf<String?>(null)
@@ -56,267 +129,654 @@ class MainActivity : ComponentActivity() {
     private var cachedApksBytes = mutableStateOf(0L)
     private var lastCrashLog = mutableStateOf<String?>(null)
 
-    private fun refreshCachedApks() {
-        val (cnt, bytes) = AppUpdater.getCachedApksStats(this)
-        cachedApksCount.value = cnt
-        cachedApksBytes.value = bytes
+    private var pendingSaveContent: String = ""
+    private var pendingSaveBytes: ByteArray? = null
+
+    private val stopRecReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == RecordingService.BROADCAST_STOP && isRecording.value) {
+                isRecording.value = false
+            }
+        }
+    }
+
+    private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+            startLiveRecording()
+        } else toast("Microphone permission denied")
+    }
+    private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) handlePickedFile(uri)
+    }
+    private val batchPicker = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) {
+            uris.forEach { u -> batchEntries.add(BatchEntry(++batchSeq, u, getDisplayName(u))) }
+            syncBatchUi()
+        }
+    }
+    private val saveDocLauncher = registerForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        if (uri != null) {
+            try {
+                val bytes = pendingSaveBytes ?: pendingSaveContent.toByteArray(Charsets.UTF_8)
+                contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                pendingSaveBytes = null
+                toast("File saved!")
+            } catch (e: Throwable) { toast("Save error: ${e.message}") }
+        }
     }
 
     private fun installCrashLogger() {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
-                val f = java.io.File(filesDir, "last_crash.txt")
-                f.writeText("Thread: ${thread.name}\n${android.util.Log.getStackTraceString(throwable)}")
+                File(filesDir, "last_crash.txt").writeText("Thread: ${thread.name}\n${android.util.Log.getStackTraceString(throwable)}")
             } catch (_: Throwable) {}
             prev?.uncaughtException(thread, throwable)
         }
         try {
-            val f = java.io.File(filesDir, "last_crash.txt")
+            val f = File(filesDir, "last_crash.txt")
             if (f.exists() && f.length() > 0) lastCrashLog.value = f.readText()
         } catch (_: Throwable) {}
     }
 
-    private val micPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) startLiveRecording() else toast("Microphone permission denied")
+    private fun loadAllPrefs() {
+        isDark.value = prefs.isDark
+        themePreset.value = prefs.themePreset
+        glassAlpha.value = prefs.glassAlpha
+        animateWaves.value = prefs.animateWaves
+        fontSize.value = prefs.fontSize
+        langMode.value = prefs.langMode
+        autoHiScript.value = prefs.autoHiScript
+        beam.value = prefs.beam
+        threads.value = prefs.threads
+        lowCpu.value = prefs.lowCpu
+        tinypar.value = prefs.tinypar
+        silencePause.value = prefs.silencePause
+        autoDraft.value = prefs.autoDraft
+        keepScreenOn.value = prefs.keepScreenOn
+        autoScroll.value = prefs.autoScroll
+        autoCleanCache.value = prefs.autoCleanCache
+        autoCheckUpdates.value = prefs.autoCheckUpdates
+        srtChars.value = prefs.srtChars
+        copyFormat.value = prefs.copyFormat
+        ctxTitle.value = prefs.ctxTitle
+        ctxDesc.value = prefs.ctxDesc
+        ctxCaption.value = prefs.ctxCaption
+        ctxScore.value = prefs.ctxScore
+        historyItems.clear(); historyItems.addAll(prefs.loadHistory())
+        profiles.clear(); profiles.addAll(prefs.loadProfiles())
+        dictionaryRules.clear(); dictionaryRules.addAll(prefs.loadDictionary())
+        hasDraft.value = prefs.autoDraft && prefs.draftText.isNotBlank()
+        applyKeepScreenOn(keepScreenOn.value)
     }
 
-    private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) handlePickedFile(uri)
+    private fun applyKeepScreenOn(on: Boolean) {
+        if (on) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val uri: Uri? = when (intent.action) {
+            Intent.ACTION_SEND -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            Intent.ACTION_VIEW -> intent.data
+            else -> null
+        }
+        if (uri != null) {
+            toast("Shared audio/video loaded!")
+            handlePickedFile(uri)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    private fun syncPackBadges() {
+        hiLoaded.value = engine.isHiLoaded()
+        enLoaded.value = engine.isEnLoaded()
+        lidLoaded.value = engine.isLidLoaded()
+    }
+
+    private fun refreshCachedApks() {
+        val (cnt, bytes) = AppUpdater.getCachedApksStats(this)
+        cachedApksCount.value = cnt; cachedApksBytes.value = bytes
+    }
+
+    private fun getDisplayName(uri: Uri): String {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: "audio_${batchSeq}"
+        } catch (_: Throwable) { "audio_${batchSeq}" }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         installCrashLogger()
+        prefs = StudioPrefs(this)
+        loadAllPrefs()
+        if (autoCleanCache.value) {
+            try { File(cacheDir, "last_recording.wav").takeIf { it.exists() }?.delete() } catch (_: Throwable) {}
+        }
         refreshCachedApks()
-        engine = TinyAsrEngine(this)
-        loadHistory()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(stopRecReceiver, IntentFilter(RecordingService.BROADCAST_STOP), Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(stopRecReceiver, IntentFilter(RecordingService.BROADCAST_STOP))
+        }
+        engine = TinyAsrEngine(this).apply {
+            ctxTitle = this@MainActivity.ctxTitle.value
+            ctxDesc = this@MainActivity.ctxDesc.value
+            ctxCaption = this@MainActivity.ctxCaption.value
+            ctxScore = this@MainActivity.ctxScore.value
+        }
         val ver = try { engine.version() } catch (_: Throwable) { 0 }
-        status.value = "Ready (TinyASR v$ver · HI & EN Offline)"
+        status.value = "Ready (TinyASR v$ver · HI & EN Offline · ${threads.value}T)"
+
+        // Optional 24h silent update check
+        if (autoCheckUpdates.value && System.currentTimeMillis() - prefs.lastUpdateCheckMs > 24L * 3600_000L) {
+            lifecycleScope.launch {
+                try {
+                    val list = AppUpdater.fetchReleases()
+                    prefs.lastUpdateCheckMs = System.currentTimeMillis()
+                    releases.clear(); releases.addAll(list)
+                    val latest = list.firstOrNull()
+                    hasNewUpdateBadge.value = latest != null && AppUpdater.isNewerTag(latest.tag, BuildConfig.VERSION_NAME)
+                } catch (_: Throwable) {}
+            }
+        }
+        handleIncomingIntent(intent)
 
         setContent {
             StudioScreen(
                 isDark = isDark.value,
-                onToggleTheme = { isDark.value = !isDark.value },
+                themePreset = themePreset.value,
+                glassAlpha = glassAlpha.value,
+                animateWaves = animateWaves.value,
+                fontSize = fontSize.value,
+                onToggleTheme = { isDark.value = !isDark.value; prefs.isDark = isDark.value },
+                onSelectPreset = { themePreset.value = it; prefs.themePreset = it },
+                onChangeAlpha = { glassAlpha.value = it; prefs.glassAlpha = it },
+                onChangeFontSize = { fontSize.value = it; prefs.fontSize = it },
+                onToggleAnimateWaves = { animateWaves.value = it; prefs.animateWaves = it },
                 langMode = langMode.value,
-                onSelectLang = { langMode.value = it },
+                onSelectLang = { langMode.value = it; prefs.langMode = it },
+                autoHiScript = autoHiScript.value,
+                onSelectAutoHiScript = { autoHiScript.value = it; prefs.autoHiScript = it },
                 beam = beam.value,
-                onToggleBeam = { beam.value = if (beam.value <= 1) 4 else 1 },
+                onToggleBeam = { beam.value = if (beam.value <= 1) 4 else 1; prefs.beam = beam.value },
+                lowCpu = lowCpu.value,
+                onToggleLowCpu = { lowCpu.value = it; prefs.lowCpu = it },
+                threads = threads.value,
+                onUpdateThreads = { threads.value = it; prefs.threads = it; engine.setThreads(it) },
+                tinypar = tinypar.value,
+                onToggleTinypar = { en -> tinypar.value = en; prefs.tinypar = en; lifecycleScope.launch { engine.setParagraphs(en) } },
+                silencePause = silencePause.value,
+                onToggleSilencePause = { silencePause.value = it; prefs.silencePause = it },
+                autoDraft = autoDraft.value,
+                onToggleAutoDraft = { autoDraft.value = it; prefs.autoDraft = it },
+                keepScreenOn = keepScreenOn.value,
+                onToggleKeepScreenOn = { keepScreenOn.value = it; prefs.keepScreenOn = it; applyKeepScreenOn(it) },
+                autoScroll = autoScroll.value,
+                onToggleAutoScroll = { autoScroll.value = it; prefs.autoScroll = it },
+                autoCleanCache = autoCleanCache.value,
+                onToggleAutoCleanCache = { autoCleanCache.value = it; prefs.autoCleanCache = it },
+                autoCheckUpdates = autoCheckUpdates.value,
+                onToggleAutoCheckUpdates = { autoCheckUpdates.value = it; prefs.autoCheckUpdates = it },
+                hasNewUpdateBadge = hasNewUpdateBadge.value,
+                srtChars = srtChars.value,
+                onUpdateSrtChars = { srtChars.value = it; prefs.srtChars = it },
+                hiLoaded = hiLoaded.value,
+                enLoaded = enLoaded.value,
+                lidLoaded = lidLoaded.value,
+                onPreloadBoth = {
+                    lifecycleScope.launch {
+                        status.value = "Preloading HI + EN packs…"
+                        engine.preloadBoth(threads.value, tinypar.value)
+                        syncPackBadges()
+                        status.value = "HI & EN packs ready in RAM!"
+                        toast("Both packs loaded!")
+                    }
+                },
+                onFreeRam = { engine.freeRam(); syncPackBadges(); toast("Model RAM freed!") },
+                onResetSettings = { prefs.resetDefaults(); loadAllPrefs(); toast("Settings reset!") },
                 isRecording = isRecording.value,
+                isRecPaused = isRecPaused.value,
                 onToggleRecord = { toggleRecord() },
+                onToggleRecPause = {
+                    isRecPaused.value = !isRecPaused.value
+                    status.value = if (isRecPaused.value) "Recording paused" else "● Listening…"
+                    try {
+                        val act = if (isRecPaused.value) RecordingService.ACTION_PAUSE else RecordingService.ACTION_START
+                        startService(Intent(this, RecordingService::class.java).setAction(act))
+                    } catch (_: Throwable) {}
+                },
                 onPickFile = { filePicker.launch(arrayOf("audio/*", "video/*")) },
                 onRerun = { lastPcm?.let { transcribePcm(it) } },
                 onRemoveMedia = { removeMedia() },
+                onSaveWav = { lastWavFile?.let { shareFileTextOrInfo(it) } },
+                hasWav = hasWav.value,
                 hasMedia = hasMedia.value,
-                onClear = { words.clear(); transcriptText.value = ""; speedRtf.value = null; status.value = "Cleared" },
-                onCopy = { payload ->
-                    val txt = when (payload) {
-                        "timed" -> ExportHelper.toTimedText(words, srtChars.value, romanize.value)
-                        "md" -> ExportHelper.toMarkdown(words, langMode.value, srtChars.value, romanize.value)
-                        "plain" -> if (romanize.value) ExportHelper.devanagariToRoman(transcriptText.value) else transcriptText.value
-                        else -> payload
-                    }
-                    copyText(txt)
+                onClear = {
+                    words.clear(); transcriptText.value = ""; undoStack.clear(); redoStack.clear()
+                    speedRtf.value = null; lidBadge.value = null; progress.value = 0f
+                    if (!hasMedia.value) durationSec.value = 0.0
+                    status.value = "Cleared"
                 },
-                onSaveHistory = { saveToHistory(transcriptText.value) },
-                onExportTxt = { shareText(if (romanize.value) ExportHelper.devanagariToRoman(transcriptText.value) else transcriptText.value, "text/plain") },
-                onExportSrt = { shareText(ExportHelper.toSrt(words, srtChars.value, romanize.value), "text/plain") },
-                onExportVtt = { shareText(ExportHelper.toVtt(words, srtChars.value, romanize.value), "text/vtt") },
-                onExportLrc = { shareText(ExportHelper.toLrc(words, srtChars.value, romanize.value), "text/plain") },
-                onExportMd = { shareText(ExportHelper.toMarkdown(words, langMode.value, srtChars.value, romanize.value), "text/markdown") },
-                onExportJson = { shareText(ExportHelper.toJson(words, langMode.value, durationSec.value, speedRtf.value, romanize.value), "application/json") },
-                onFreeRam = { engine.freeRam(); toast("Model RAM freed!") },
+                isPlaying = isPlaying.value,
+                playerPosSec = playerPosSec.value,
+                playerDurSec = playerDurSec.value,
+                playbackSpeed = playbackSpeed.value,
+                isLooping = isLooping.value,
+                onPlayPause = { togglePlayPause() },
+                onSeekSec = { seekPlayerTo(it) },
+                onSkipSec = { d -> seekPlayerTo((playerPosSec.value + d).coerceIn(0.0, playerDurSec.value)) },
+                onCycleSpeed = { cyclePlaybackSpeed() },
+                onToggleLoop = { isLooping.value = !isLooping.value; mediaPlayer?.isLooping = isLooping.value },
                 status = status.value,
                 speedRtf = speedRtf.value,
                 durationSec = durationSec.value,
                 progress = progress.value,
+                lidBadge = lidBadge.value,
                 waveform = waveform.value,
                 words = words,
                 transcriptText = transcriptText.value,
-                onUpdateText = { transcriptText.value = it },
+                onUpdateText = { newTxt ->
+                    if (newTxt != transcriptText.value) {
+                        undoStack.add(transcriptText.value)
+                        if (undoStack.size > 40) undoStack.removeAt(0)
+                        redoStack.clear()
+                        transcriptText.value = newTxt
+                        if (prefs.autoDraft) prefs.draftText = newTxt
+                    }
+                },
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                onUndo = {
+                    if (undoStack.isNotEmpty()) {
+                        redoStack.add(transcriptText.value)
+                        transcriptText.value = undoStack.removeAt(undoStack.lastIndex)
+                    }
+                },
+                onRedo = {
+                    if (redoStack.isNotEmpty()) {
+                        undoStack.add(transcriptText.value)
+                        transcriptText.value = redoStack.removeAt(redoStack.lastIndex)
+                    }
+                },
                 romanize = romanize.value,
                 onToggleRomanize = { romanize.value = !romanize.value },
-                srtChars = srtChars.value,
-                onUpdateSrtChars = { srtChars.value = it },
-                onUpdateThreads = { engine.setThreads(it) },
-                onToggleTinypar = { enabled -> lifecycleScope.launch { engine.setParagraphs(enabled) } },
+                hasDraft = hasDraft.value,
+                onRestoreDraft = { transcriptText.value = prefs.draftText; hasDraft.value = false; toast("Draft restored!") },
+                onDismissDraft = { prefs.draftText = ""; hasDraft.value = false },
+                copyFormat = copyFormat.value,
+                onSelectCopyFormat = { copyFormat.value = it; prefs.copyFormat = it },
+                onCopy = { fmt ->
+                    val txt = when (fmt) {
+                        "timed" -> ExportHelper.toTimedText(words, srtChars.value, romanize.value)
+                        "md" -> ExportHelper.toMarkdown(words, langMode.value, srtChars.value, romanize.value)
+                        "plain" -> if (romanize.value) ExportHelper.devanagariToRoman(transcriptText.value) else transcriptText.value
+                        else -> fmt
+                    }
+                    copyText(txt)
+                },
+                onSaveHistory = { saveToHistory(transcriptText.value) },
+                onExportExt = { ext, saveToFile -> exportTranscript(ext, saveToFile) },
+                ctxTitle = ctxTitle.value,
+                ctxDesc = ctxDesc.value,
+                ctxCaption = ctxCaption.value,
+                ctxScore = ctxScore.value,
                 onApplyContext = { t, d, c, s ->
+                    ctxTitle.value = t; ctxDesc.value = d; ctxCaption.value = c; ctxScore.value = s
+                    prefs.ctxTitle = t; prefs.ctxDesc = d; prefs.ctxCaption = c; prefs.ctxScore = s
                     engine.ctxTitle = t; engine.ctxDesc = d; engine.ctxCaption = c; engine.ctxScore = s
-                    toast("Context biasing applied!")
+                    toast("Context biasing saved & applied!")
+                },
+                onClearContext = {
+                    ctxTitle.value = ""; ctxDesc.value = ""; ctxCaption.value = ""
+                    prefs.ctxTitle = ""; prefs.ctxDesc = ""; prefs.ctxCaption = ""
+                    engine.ctxTitle = ""; engine.ctxDesc = ""; engine.ctxCaption = ""
+                    toast("Biasing cleared")
+                },
+                profiles = profiles,
+                onSaveProfile = { nm, t, d, c, s ->
+                    profiles.add(ContextProfile(nm, t, d, c, s))
+                    prefs.saveProfiles(profiles)
+                    toast("Saved profile '$nm'")
+                },
+                onDeleteProfile = { idx -> if (idx in profiles.indices) { profiles.removeAt(idx); prefs.saveProfiles(profiles) } },
+                dictionaryRules = dictionaryRules,
+                onAddDictionaryRule = { f, t ->
+                    dictionaryRules.add(DictionaryRule(f, t))
+                    prefs.saveDictionary(dictionaryRules)
+                    toast("Rule added!")
+                },
+                onDeleteDictionaryRule = { idx ->
+                    if (idx in dictionaryRules.indices) { dictionaryRules.removeAt(idx); prefs.saveDictionary(dictionaryRules) }
+                },
+                onApplyDictionaryNow = {
+                    val fixed = ExportHelper.applyDictionary(transcriptText.value, dictionaryRules)
+                    if (fixed != transcriptText.value) {
+                        undoStack.add(transcriptText.value)
+                        if (undoStack.size > 40) undoStack.removeAt(0)
+                        redoStack.clear()
+                        transcriptText.value = fixed
+                        if (prefs.autoDraft) prefs.draftText = fixed
+                    }
+                    toast("Dictionary applied!")
                 },
                 historyItems = historyItems,
-                onRestoreHistory = { transcriptText.value = it; toast("Restored from history") },
-                onClearHistory = { historyItems.clear(); persistHistory(); toast("History cleared") },
+                onRestoreHistory = { transcriptText.value = it; toast("Restored!") },
+                onClearHistory = { historyItems.clear(); prefs.saveHistory(historyItems); toast("History cleared") },
+                batchItems = batchUi,
+                batchRunning = batchRunning.value,
+                onAddBatchFiles = { batchPicker.launch(arrayOf("audio/*", "video/*")) },
+                onStartBatch = { runBatchQueue() },
+                onSetBatchLang = { id, l -> batchEntries.find { it.id == id }?.langOverride = l; syncBatchUi() },
+                onRetryBatch = { id -> batchEntries.find { it.id == id }?.let { it.status = "queued"; it.error = null }; syncBatchUi() },
+                onOpenBatch = { id ->
+                    batchEntries.find { it.id == id }?.let { e ->
+                        words.clear(); words.addAll(e.words); transcriptText.value = e.text
+                        speedRtf.value = e.speedRtf; setupMediaPlayer(e.uri)
+                    }
+                },
+                onRemoveBatch = { id -> batchEntries.removeAll { it.id == id }; syncBatchUi() },
+                onMergeBatch = {
+                    val done = batchEntries.filter { it.status == "done" }
+                    if (done.isNotEmpty()) {
+                        transcriptText.value = done.joinToString("\n\n") { "=== ${it.name} (${it.detectedLang}) ===\n${it.text}" }
+                        toast("Merged ${done.size} transcripts!")
+                    }
+                },
+                onExportBatchZip = {
+                    val done = batchEntries.filter { it.status == "done" }
+                    if (done.isEmpty()) { toast("No completed batch files yet"); }
+                    else {
+                        val entries = done.map { Triple(it.name, it.text, ExportHelper.toSrt(it.words, srtChars.value, romanize.value)) }
+                        pendingSaveBytes = ExportHelper.buildZipBytes(entries)
+                        saveDocLauncher.launch("tinyasr-batch-${System.currentTimeMillis() / 1000}.zip")
+                    }
+                },
+                onClearBatch = { batchEntries.clear(); syncBatchUi() },
                 releases = releases,
                 checkingUpdates = checkingUpdates.value,
                 updateError = updateError.value,
                 downloadingTag = downloadingTag.value,
                 downloadProgress = downloadProgress.value,
                 onCheckUpdates = { checkForAppUpdates() },
-                onInstallRelease = { rel -> downloadAndInstallRelease(rel) },
+                onInstallRelease = { downloadAndInstallRelease(it) },
+                onShareAppLink = { rel ->
+                    val msg = AppUpdater.buildShareMessage(rel ?: releases.firstOrNull())
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Download TinyASR Studio Android APK")
+                        putExtra(Intent.EXTRA_TEXT, msg)
+                    }, "Share TinyASR Studio Download Link"))
+                },
+                onCopyAppLink = { rel ->
+                    val url = (rel ?: releases.firstOrNull())?.apkUrl?.takeIf { it.isNotBlank() }
+                        ?: AppUpdater.LATEST_RELEASE_URL
+                    copyText(url)
+                    toast("Download link copied!")
+                },
                 cachedApksCount = cachedApksCount.value,
                 cachedApksBytes = cachedApksBytes.value,
                 onCleanApks = {
-                    val removed = AppUpdater.clearDownloadedApks(this)
+                    val r = AppUpdater.clearDownloadedApks(this)
                     refreshCachedApks()
-                    toast(if (removed > 0) "Cleaned $removed downloaded APK(s)!" else "No cached APKs to clean")
+                    toast(if (r > 0) "Cleaned $r APK(s)!" else "No cached APKs")
                 },
                 lastCrashLog = lastCrashLog.value,
                 onCopyCrashLog = { lastCrashLog.value?.let { copyText(it) } },
                 onClearCrashLog = {
-                    try { java.io.File(filesDir, "last_crash.txt").delete() } catch (_: Throwable) {}
-                    lastCrashLog.value = null
-                    toast("Crash log cleared")
+                    try { File(filesDir, "last_crash.txt").delete() } catch (_: Throwable) {}
+                    lastCrashLog.value = null; toast("Crash log cleared")
                 },
             )
         }
     }
 
-    private fun checkForAppUpdates() {
-        lifecycleScope.launch {
-            checkingUpdates.value = true
-            updateError.value = null
-            try {
-                val list = AppUpdater.fetchReleases()
-                releases.clear()
-                releases.addAll(list)
-                if (list.isEmpty()) toast("No releases published on GitHub yet.")
-                else toast("Found ${list.size} release(s)!")
-            } catch (e: Exception) {
-                updateError.value = e.message ?: "Failed to check updates"
-            } finally {
-                checkingUpdates.value = false
+    // ---------------- Built-in Liquid Glass MediaPlayer ----------------
+    private fun setupMediaPlayer(uri: Uri) {
+        releasePlayer()
+        try {
+            lastMediaUri = uri
+            val mp = MediaPlayer().apply {
+                setDataSource(this@MainActivity, uri)
+                isLooping = this@MainActivity.isLooping.value
+                prepare()
             }
+            mp.setOnCompletionListener { isPlaying.value = false; playerPosSec.value = 0.0 }
+            mediaPlayer = mp
+            playerDurSec.value = mp.duration / 1000.0
+            playerPosSec.value = 0.0
+            isPlaying.value = false
+            startPlayerTicker()
+        } catch (_: Throwable) {
+            playerDurSec.value = 0.0
         }
     }
 
-    private fun downloadAndInstallRelease(release: AppRelease) {
-        lifecycleScope.launch {
-            downloadingTag.value = release.tag
-            downloadProgress.value = 0f
-            try {
-                val apkFile = AppUpdater.downloadApk(this@MainActivity, release) { frac, _, _ ->
-                    runOnUiThread { downloadProgress.value = frac }
+    private fun startPlayerTicker() {
+        playerTicker?.cancel()
+        playerTicker = lifecycleScope.launch {
+            while (true) {
+                val mp = mediaPlayer
+                if (mp != null && isPlaying.value) {
+                    try {
+                        val pos = mp.currentPosition / 1000.0
+                        if (abs(pos - playerPosSec.value) >= 0.12) playerPosSec.value = pos
+                    } catch (_: Throwable) {}
                 }
-                refreshCachedApks()
-                toast("Opening installer for ${release.tag}…")
-                AppUpdater.installApk(this@MainActivity, apkFile)
-            } catch (e: Exception) {
-                refreshCachedApks()
-                updateError.value = "Download error: ${e.message}"
-                toast("Download failed: ${e.message}")
-            } finally {
-                downloadingTag.value = null
+                delay(240)
             }
         }
     }
 
-    private fun removeMedia() {
-        lastPcm = null
-        hasMedia.value = false
-        durationSec.value = 0.0
-        waveform.value = List(44) { 0.1f }
-        status.value = "Media removed"
-        toast("Video / Audio removed")
+    private fun togglePlayPause() {
+        val mp = mediaPlayer ?: return
+        try {
+            if (mp.isPlaying) { mp.pause(); isPlaying.value = false }
+            else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && playbackSpeed.value != 1f) {
+                    mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed.value)
+                }
+                mp.start()
+                isPlaying.value = true
+            }
+        } catch (_: Throwable) {}
     }
 
+    private fun seekPlayerTo(sec: Double) {
+        val mp = mediaPlayer ?: return
+        try {
+            mp.seekTo((sec * 1000.0).toInt().coerceIn(0, mp.duration))
+            playerPosSec.value = sec
+        } catch (_: Throwable) {}
+    }
+
+    private fun cyclePlaybackSpeed() {
+        val speeds = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        val next = speeds[(speeds.indexOf(playbackSpeed.value) + 1) % speeds.size]
+        playbackSpeed.value = next
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            try {
+                val mp = mediaPlayer ?: return
+                val wasPlaying = mp.isPlaying
+                mp.playbackParams = mp.playbackParams.setSpeed(next)
+                if (!wasPlaying) mp.pause()
+            } catch (_: Throwable) {}
+        }
+    }
+
+    private fun releasePlayer() {
+        playerTicker?.cancel()
+        try { mediaPlayer?.stop() } catch (_: Throwable) {}
+        try { mediaPlayer?.release() } catch (_: Throwable) {}
+        mediaPlayer = null
+        isPlaying.value = false; playerPosSec.value = 0.0; playerDurSec.value = 0.0
+    }
+
+    // ---------------- Batch Queue ----------------
+    private fun syncBatchUi() {
+        batchUi.clear()
+        batchUi.addAll(batchEntries.map { BatchItemUi(it.id, it.name, it.status, it.progress, it.langOverride, it.detectedLang, it.speedRtf, it.text, it.error) })
+    }
+
+    private fun runBatchQueue() {
+        if (batchRunning.value) return
+        batchRunning.value = true
+        lifecycleScope.launch {
+            for (e in batchEntries.toList()) {
+                if (e.status != "queued") continue
+                e.status = "running"; e.progress = 0f; e.error = null; syncBatchUi()
+                try {
+                    val pcm = AudioHelper.decodeUriTo16kMono(this@MainActivity, e.uri)
+                    val chosen = if (e.langOverride == "auto") {
+                        val det = engine.detectLanguage(pcm)
+                        if (det?.first == "en") "en" else autoHiScript.value
+                    } else e.langOverride
+                    e.detectedLang = chosen
+                    val collected = mutableListOf<WordToken>()
+                    val rtf = engine.transcribeFile(
+                        pcm16k = pcm, lang = chosen, beam = beam.value,
+                        onProgress = { p -> e.progress = p; runOnUiThread { syncBatchUi() } },
+                        onWords = { collected.addAll(it) },
+                    )
+                    e.words = collected
+                    val rawTxt = ExportHelper.wordsToText(collected)
+                    e.text = if (dictionaryRules.isNotEmpty()) ExportHelper.applyDictionary(rawTxt, dictionaryRules) else rawTxt
+                    e.speedRtf = rtf
+                    e.status = "done"; e.progress = 1f
+                } catch (ex: Throwable) {
+                    e.status = "error"; e.error = ex.message ?: "Failed"
+                }
+                syncPackBadges(); syncBatchUi()
+            }
+            batchRunning.value = false
+            toast("Batch queue completed!")
+        }
+    }
+
+    // ---------------- Recording, File Upload & Re-run ----------------
     private fun toggleRecord() {
         if (isRecording.value) { isRecording.value = false; return }
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        if (!granted) { micPermission.launch(Manifest.permission.RECORD_AUDIO); return }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            micPermission.launch(Manifest.permission.RECORD_AUDIO); return
+        }
         startLiveRecording()
     }
 
     private fun startLiveRecording() {
+        releasePlayer()
         isRecording.value = true
+        isRecPaused.value = false
+        try {
+            val svc = Intent(this, RecordingService::class.java).setAction(RecordingService.ACTION_START)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(svc) else startService(svc)
+        } catch (_: Throwable) {}
         status.value = "Preparing model…"
-        words.clear()
-        transcriptText.value = ""
+        words.clear(); transcriptText.value = ""; lidBadge.value = null
         recordJob = lifecycleScope.launch(Dispatchers.IO) {
             var recorder: android.media.AudioRecord? = null
             var session = 0L
             val chunks = ArrayList<FloatArray>()
             var totalSamples = 0
+            var silenceStart = 0L
             try {
-                val activeLang = if (langMode.value == "auto") "hi" else langMode.value
+                val activeLang = if (langMode.value == "auto") autoHiScript.value else langMode.value
                 val pack = if (activeLang == "en") "en" else "hi"
-                withContext(Dispatchers.Main) { status.value = "Unpacking & loading $pack model…" }
-                val ok = engine.loadPack(pack)
+                withContext(Dispatchers.Main) { status.value = "Loading $pack model…" }
+                val ok = engine.loadPack(pack, threads.value, tinypar.value)
+                withContext(Dispatchers.Main) { syncPackBadges() }
                 if (!ok) {
-                    withContext(Dispatchers.Main) {
-                        isRecording.value = false
-                        status.value = engine.lastError ?: "Failed to load $pack model"
-                    }
+                    withContext(Dispatchers.Main) { isRecording.value = false; status.value = engine.lastError ?: "Load failed" }
                     return@launch
                 }
-                withContext(Dispatchers.Main) { status.value = "Starting $activeLang session…" }
-                session = engine.startSession(activeLang, beam.value, lowCpu = false)
+                session = engine.startSession(activeLang, beam.value, lowCpu.value)
                 if (session == 0L) {
-                    val errMsg = engine.nativeError().ifBlank { "Failed to start TinyASR session" }
-                    withContext(Dispatchers.Main) {
-                        isRecording.value = false
-                        status.value = errMsg
-                    }
+                    withContext(Dispatchers.Main) { isRecording.value = false; status.value = engine.nativeError().ifBlank { "Session failed" } }
                     return@launch
                 }
-                withContext(Dispatchers.Main) { status.value = "Opening microphone…" }
                 recorder = AudioHelper.createMicRecorder()
                 val shortBuf = ShortArray(640)
                 val localWave = MutableList(44) { 0.1f }
+                var lastWaveUiMs = 0L
                 recorder.startRecording()
-                withContext(Dispatchers.Main) { status.value = "● Listening ($activeLang)… Speak now" }
+                withContext(Dispatchers.Main) { status.value = "● Listening ($activeLang)…" }
 
                 while (isRecording.value) {
                     val n = recorder.read(shortBuf, 0, shortBuf.size)
-                    if (n < 0) {
-                        withContext(Dispatchers.Main) { status.value = "Mic read error: $n" }
-                        break
-                    }
+                    if (n < 0) { withContext(Dispatchers.Main) { status.value = "Mic read error: $n" }; break }
                     if (n == 0) continue
                     val fChunk = FloatArray(n)
                     var peak = 0f
                     for (i in 0 until n) {
                         val v = shortBuf[i] / 32768f
                         fChunk[i] = v
-                        val av = abs(v)
-                        if (av > peak) peak = av
+                        val av = abs(v); if (av > peak) peak = av
                     }
-                    chunks.add(fChunk)
-                    totalSamples += n
+                    if (isRecPaused.value) { continue }
+                    // Optional Silence Auto-Pause
+                    if (silencePause.value) {
+                        if (peak < 0.008f) {
+                            if (silenceStart == 0L) silenceStart = System.currentTimeMillis()
+                            if (System.currentTimeMillis() - silenceStart > 3000L) continue
+                        } else {
+                            silenceStart = 0L
+                        }
+                    }
+                    chunks.add(fChunk); totalSamples += n
                     parseSessionEvents(engine.pushSessionAudio(session, fChunk))
-                    localWave.removeAt(0)
-                    localWave.add((peak * 4f).coerceIn(0.08f, 1f))
-                    val waveCopy = localWave.toList()
-                    withContext(Dispatchers.Main) { waveform.value = waveCopy }
+                    localWave.removeAt(0); localWave.add((peak * 4f).coerceIn(0.08f, 1f))
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastWaveUiMs >= 80L) {
+                        lastWaveUiMs = nowMs
+                        val wc = localWave.toList()
+                        withContext(Dispatchers.Main) { waveform.value = wc }
+                    }
                 }
                 parseSessionEvents(engine.finishSession(session))
             } catch (e: Throwable) {
-                withContext(Dispatchers.Main) {
-                    isRecording.value = false
-                    status.value = "Mic error: ${e.message ?: e::class.java.simpleName}"
-                    toast("Recording error: ${e.message ?: "unknown"}")
-                }
+                withContext(Dispatchers.Main) { isRecording.value = false; status.value = "Mic error: ${e.message}" }
             } finally {
-                try {
-                    if (recorder != null && recorder.recordingState == android.media.AudioRecord.RECORDSTATE_RECORDING) {
-                        recorder.stop()
-                    }
-                } catch (_: Throwable) {}
+                isRecPaused.value = false
+                try { startService(Intent(this@MainActivity, RecordingService::class.java).setAction(RecordingService.ACTION_STOP)) } catch (_: Throwable) {}
+                try { if (recorder != null && recorder.recordingState == android.media.AudioRecord.RECORDSTATE_RECORDING) recorder.stop() } catch (_: Throwable) {}
                 try { recorder?.release() } catch (_: Throwable) {}
                 try { if (session != 0L) engine.freeSession(session) } catch (_: Throwable) {}
-
                 if (totalSamples > 0) {
                     val arr = FloatArray(totalSamples)
                     var off = 0
                     for (c in chunks) { c.copyInto(arr, off); off += c.size }
                     chunks.clear()
                     lastPcm = arr
+                    val wavOut = File(cacheDir, "last_recording.wav")
+                    try {
+                        AudioHelper.saveWavFile(arr, wavOut)
+                        lastWavFile = wavOut
+                    } catch (_: Throwable) {}
                     val peaks = AudioHelper.computeRmsPeaks(arr, 44)
                     withContext(Dispatchers.Main) {
-                        hasMedia.value = true
-                        durationSec.value = arr.size / 16000.0
-                        waveform.value = peaks
-                        status.value = "Recording stopped (%.1fs)".format(durationSec.value)
+                        hasMedia.value = true; hasWav.value = lastWavFile != null
+                        durationSec.value = arr.size / 16000.0; waveform.value = peaks
+                        lastWavFile?.let { setupMediaPlayer(Uri.fromFile(it)) }
+                        if (prefs.autoDraft && transcriptText.value.isNotBlank()) prefs.draftText = transcriptText.value
+                        status.value = "Stopped (%.1fs)".format(durationSec.value)
                     }
                 } else {
                     withContext(Dispatchers.Main) { isRecording.value = false }
@@ -329,8 +789,7 @@ class MainActivity : ComponentActivity() {
         if (raw.isBlank()) return
         try {
             val arr = JSONArray(raw)
-            var partialStr = ""
-            var sawPartial = false
+            var partialStr = ""; var sawPartial = false
             for (i in 0 until arr.length()) {
                 val ev = arr.getJSONObject(i)
                 when (ev.optString("type")) {
@@ -343,29 +802,21 @@ class MainActivity : ComponentActivity() {
                                 words.add(WordToken(w.getString("text"), w.optDouble("start", 0.0), w.optDouble("end", 0.0), w.optBoolean("join", false)))
                             }
                             transcriptText.value = ExportHelper.wordsToText(words)
+                            if (prefs.autoDraft) prefs.draftText = transcriptText.value
                         }
                         sawPartial = false
                     }
                     "partial" -> {
                         val sb = StringBuilder()
-                        val open = ev.optJSONArray("open")
-                        val tail = ev.optJSONArray("tail")
-                        if (open != null) {
-                            for (j in 0 until open.length()) {
-                                val w = open.getJSONObject(j)
+                        listOf("open", "tail").forEach { key ->
+                            val a = ev.optJSONArray(key) ?: return@forEach
+                            for (j in 0 until a.length()) {
+                                val w = a.getJSONObject(j)
                                 if (sb.isNotEmpty() && !w.optBoolean("join", false)) sb.append(' ')
                                 sb.append(w.getString("text"))
                             }
                         }
-                        if (tail != null) {
-                            for (j in 0 until tail.length()) {
-                                val w = tail.getJSONObject(j)
-                                if (sb.isNotEmpty() && !w.optBoolean("join", false)) sb.append(' ')
-                                sb.append(w.getString("text"))
-                            }
-                        }
-                        partialStr = sb.toString()
-                        sawPartial = true
+                        partialStr = sb.toString(); sawPartial = true
                     }
                 }
             }
@@ -375,93 +826,136 @@ class MainActivity : ComponentActivity() {
                     transcriptText.value = if (base.isBlank()) partialStr else if (partialStr.isBlank()) base else "$base $partialStr"
                 }
             }
-        } catch (_: Throwable) {
-            // Ignore malformed incremental event JSON without crashing
-        }
+        } catch (_: Throwable) {}
     }
 
     private fun handlePickedFile(uri: Uri) {
         lifecycleScope.launch {
             try {
-                status.value = "Decoding audio…"
-                progress.value = 0.08f
+                status.value = "Decoding audio…"; progress.value = 0.08f
                 val pcm = AudioHelper.decodeUriTo16kMono(this@MainActivity, uri)
-                lastPcm = pcm
-                hasMedia.value = true
+                lastPcm = pcm; lastWavFile = null; hasWav.value = false; hasMedia.value = true
                 durationSec.value = pcm.size / 16000.0
                 waveform.value = AudioHelper.computeRmsPeaks(pcm, 44)
+                setupMediaPlayer(uri)
                 transcribePcm(pcm)
-            } catch (e: Exception) {
-                status.value = "Decode error: ${e.message}"
-                progress.value = 0f
-            }
+            } catch (e: Throwable) { status.value = "Decode error: ${e.message}"; progress.value = 0f }
         }
     }
 
     private fun transcribePcm(pcm: FloatArray) {
         lifecycleScope.launch {
             try {
-                words.clear(); transcriptText.value = ""
+                words.clear(); transcriptText.value = ""; lidBadge.value = null
                 val chosenLang = if (langMode.value == "auto") {
                     status.value = "Detecting Hindi / English…"
-                    engine.detectLanguage(pcm)?.first ?: "hi"
+                    val det = engine.detectLanguage(pcm)
+                    syncPackBadges()
+                    if (det != null) {
+                        val pct = (det.second * 100).toInt()
+                        lidBadge.value = "${det.first.uppercase()} $pct%"
+                        if (det.first == "en") "en" else autoHiScript.value
+                    } else autoHiScript.value
                 } else langMode.value
-                status.value = "Transcribing ($chosenLang)…"
+                status.value = "Transcribing ($chosenLang · ${threads.value}T · B${beam.value})…"
                 val rtf = engine.transcribeFile(
-                    pcm16k = pcm,
-                    lang = chosenLang,
-                    beam = beam.value,
+                    pcm16k = pcm, lang = chosenLang, beam = beam.value,
                     onProgress = { p -> progress.value = p },
                     onWords = { newWs ->
                         runOnUiThread {
                             words.addAll(newWs)
                             transcriptText.value = ExportHelper.wordsToText(words)
+                            if (prefs.autoDraft) prefs.draftText = transcriptText.value
                         }
                     },
                 )
+                syncPackBadges()
+                if (dictionaryRules.isNotEmpty()) {
+                    transcriptText.value = ExportHelper.applyDictionary(transcriptText.value, dictionaryRules)
+                }
                 speedRtf.value = rtf
-                status.value = "Done ($chosenLang) · %.1f× real time".format(rtf)
+                status.value = "Done ($chosenLang) · %.1f× RT".format(rtf)
                 progress.value = 0f
+            } catch (e: Throwable) { status.value = "Error: ${e.message}"; progress.value = 0f }
+        }
+    }
+
+    private fun removeMedia() {
+        releasePlayer()
+        lastPcm = null; lastWavFile = null; lastMediaUri = null
+        hasMedia.value = false; hasWav.value = false; durationSec.value = 0.0; progress.value = 0f
+        lidBadge.value = null; waveform.value = List(44) { 0.1f }
+        status.value = "Media removed"; toast("Removed")
+    }
+
+    private fun exportTranscript(ext: String, saveToFile: Boolean) {
+        val text = when (ext) {
+            "srt" -> ExportHelper.toSrt(words, srtChars.value, romanize.value)
+            "vtt" -> ExportHelper.toVtt(words, srtChars.value, romanize.value)
+            "lrc" -> ExportHelper.toLrc(words, srtChars.value, romanize.value)
+            "md" -> ExportHelper.toMarkdown(words, langMode.value, srtChars.value, romanize.value)
+            "json" -> ExportHelper.toJson(words, langMode.value, durationSec.value, speedRtf.value, romanize.value)
+            else -> if (romanize.value) ExportHelper.devanagariToRoman(transcriptText.value) else transcriptText.value
+        }
+        if (text.isBlank()) { toast("Nothing to export"); return }
+        if (saveToFile) {
+            pendingSaveBytes = null
+            pendingSaveContent = text
+            saveDocLauncher.launch("tinyasr-${System.currentTimeMillis() / 1000}.$ext")
+        } else {
+            val mime = if (ext == "json") "application/json" else "text/plain"
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_TEXT, text) }, "Export .$ext"))
+        }
+    }
+
+    private fun shareFileTextOrInfo(file: File) {
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+            val i = Intent(Intent.ACTION_SEND).apply { type = "audio/wav"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            startActivity(Intent.createChooser(i, "Save / Share WAV"))
+        } catch (e: Throwable) { toast("WAV share error: ${e.message}") }
+    }
+
+    private fun checkForAppUpdates() {
+        lifecycleScope.launch {
+            checkingUpdates.value = true; updateError.value = null
+            try {
+                val list = AppUpdater.fetchReleases()
+                releases.clear(); releases.addAll(list)
+                toast(if (list.isEmpty()) "No releases found" else "Found ${list.size} version(s)!")
+            } catch (e: Exception) { updateError.value = e.message }
+            finally { checkingUpdates.value = false }
+        }
+    }
+
+    private fun downloadAndInstallRelease(release: AppRelease) {
+        lifecycleScope.launch {
+            downloadingTag.value = release.tag; downloadProgress.value = 0f
+            try {
+                val apkFile = AppUpdater.downloadApk(this@MainActivity, release) { frac, _, _ ->
+                    runOnUiThread { downloadProgress.value = frac }
+                }
+                refreshCachedApks()
+                toast("Opening installer for ${release.tag}…")
+                AppUpdater.installApk(this@MainActivity, apkFile)
             } catch (e: Exception) {
-                status.value = "Error: ${e.message}"
-                progress.value = 0f
-            }
+                refreshCachedApks(); updateError.value = "Download error: ${e.message}"
+            } finally { downloadingTag.value = null }
         }
     }
 
     private fun saveToHistory(text: String) {
-        if (text.isBlank()) return
+        if (text.isBlank()) { toast("Nothing to save yet"); return }
         historyItems.add(0, text)
-        if (historyItems.size > 30) historyItems.removeAt(historyItems.lastIndex)
-        persistHistory()
+        if (historyItems.size > 40) historyItems.removeAt(historyItems.lastIndex)
+        prefs.saveHistory(historyItems)
         toast("Saved to history!")
     }
 
-    private fun persistHistory() {
-        val arr = JSONArray()
-        historyItems.forEach { arr.put(it) }
-        prefs.edit().putString("history", arr.toString()).apply()
-    }
-
-    private fun loadHistory() {
-        val raw = prefs.getString("history", null) ?: return
-        try {
-            val arr = JSONArray(raw)
-            for (i in 0 until arr.length()) historyItems.add(arr.getString(i))
-        } catch (_: Exception) {}
-    }
-
     private fun copyText(text: String) {
-        if (text.isBlank()) return
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("TinyASR Transcript", text))
+        if (text.isBlank()) { toast("Nothing to copy yet"); return }
+        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("TinyASR", text))
         toast("Copied!")
-    }
-
-    private fun shareText(text: String, mime: String) {
-        if (text.isBlank()) return
-        val intent = Intent(Intent.ACTION_SEND).apply { type = mime; putExtra(Intent.EXTRA_TEXT, text) }
-        startActivity(Intent.createChooser(intent, "Export Transcript"))
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -469,6 +963,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         isRecording.value = false
         recordJob?.cancel()
+        try { unregisterReceiver(stopRecReceiver) } catch (_: Throwable) {}
+        releasePlayer()
         engine.freeRam()
         super.onDestroy()
     }

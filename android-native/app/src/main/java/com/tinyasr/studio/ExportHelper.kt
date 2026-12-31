@@ -167,6 +167,43 @@ object ExportHelper {
     fun swapDandaPeriod(text: String): String =
         if (text.contains('।')) text.replace('।', '.') else text.replace(Regex("""\.(\s|$)"""), "।$1")
 
+    fun applyDictionary(text: String, rules: List<DictionaryRule>): String {
+        var out = text
+        for (r in rules) {
+            if (r.from.isNotBlank()) {
+                out = out.replace(r.from, r.to, ignoreCase = true)
+            }
+        }
+        return out
+    }
+
+    /** Creates an offline ZIP archive containing .txt and .srt for every entry. */
+    fun buildZipBytes(entries: List<Triple<String, String, String>>): ByteArray {
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(bos).use { zos ->
+            val used = mutableSetOf<String>()
+            fun safePut(name: String, content: String) {
+                var clean = name.replace(Regex("""[<>:"/\\|?*]+"""), "_").ifBlank { "file" }
+                var candidate = clean
+                var idx = 1
+                while (!used.add(candidate)) {
+                    val dot = clean.lastIndexOf('.')
+                    candidate = if (dot > 0) "${clean.substring(0, dot)}_$idx${clean.substring(dot)}" else "${clean}_$idx"
+                    idx++
+                }
+                zos.putNextEntry(java.util.zip.ZipEntry(candidate))
+                zos.write(content.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            for ((baseName, txt, srt) in entries) {
+                val stem = baseName.replace(Regex("""\.[^.]+$"""), "")
+                safePut("$stem.txt", txt)
+                if (srt.isNotBlank()) safePut("$stem.srt", srt)
+            }
+        }
+        return bos.toByteArray()
+    }
+
     fun computeStats(text: String, durationSec: Double): TranscriptStats {
         val words = text.split(Regex("""\s+""")).filter { it.isNotBlank() }
         val charsNoSpace = text.replace(Regex("""\s+"""), "").length

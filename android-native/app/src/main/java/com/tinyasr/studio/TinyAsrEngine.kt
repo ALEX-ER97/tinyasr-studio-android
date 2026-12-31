@@ -138,13 +138,24 @@ class TinyAsrEngine(private val context: Context) {
             lidHandle = nativeLidLoad(lid.absolutePath, vad.absolutePath, activeThreads)
         }
         if (lidHandle == 0L) return@withContext null
-        val res = nativeLidDetect(lidHandle, pcm16k, "hi,en")
+        // Cap LID input to first 30s for instant detection on long recordings!
+        val sampleCap = 30 * 16000
+        val slice = if (pcm16k.size > sampleCap) pcm16k.copyOfRange(0, sampleCap) else pcm16k
+        val res = nativeLidDetect(lidHandle, slice, "hi,en")
         if (res.isBlank()) return@withContext null
         val parts = res.split(":")
         val lang = parts.getOrNull(0) ?: return@withContext null
         val prob = parts.getOrNull(1)?.toFloatOrNull() ?: 0f
         lang to prob
     }
+
+    suspend fun preloadBoth(threads: Int = activeThreads, tinypar: Boolean = useTinypar): Boolean {
+        val h = loadPack("hi", threads, tinypar)
+        val e = loadPack("en", threads, tinypar)
+        return h && e
+    }
+
+    fun isLidLoaded(): Boolean = lidHandle != 0L
 
     fun setThreads(threads: Int) {
         activeThreads = threads
@@ -182,10 +193,11 @@ class TinyAsrEngine(private val context: Context) {
         onWords: (List<WordToken>) -> Unit,
     ): Double = withContext(Dispatchers.IO) {
         val pack = if (lang == "en") "en" else "hi"
-        loadPack(pack, activeThreads, useTinypar)
+        val loaded = loadPack(pack, activeThreads, useTinypar)
+        if (!loaded) throw IllegalStateException(lastError ?: "Could not load $pack model pack")
         val mh = handleForLang(lang)
         val fh = nativeFileNew(mh, lang, beam)
-        require(fh != 0L) { "Could not start TinyASR file transcription for $lang" }
+        require(fh != 0L) { nativeError().ifBlank { "Could not start TinyASR file transcription for $lang" } }
         if (ctxTitle.isNotBlank() || ctxDesc.isNotBlank() || ctxCaption.isNotBlank()) {
             nativeFileSetContext(fh, ctxTitle, ctxDesc, ctxCaption, ctxScore)
         }

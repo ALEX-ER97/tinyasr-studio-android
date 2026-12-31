@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Translucent liquid glass outer ring -->
+    <path
+        android:pathData="M54,54m-28,0a28,28 0,1 1,56 0a28,28 0,1 1,-56 0"
+        android:fillColor="#22FFFFFF"
+        android:strokeWidth="1.8"
+        android:strokeColor="#B8FFFFFF" />
+
+    <!-- Specular top arc glint -->
+    <path
+        android:pathData="M34,37 C40,29 48,26 58,26 C66,26 72,30 76,36"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:strokeColor="#E6FFFFFF"
+        android:fillColor="#00000000" />
+
+    <!-- Glowing soundwave bars left -->
+    <path
+        android:pathData="M34,50 L34,58"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF5EFCA0" />
+    <path
+        android:pathData="M40,45 L40,63"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF38BDF8" />
+
+    <!-- Glowing soundwave bars right -->
+    <path
+        android:pathData="M68,45 L68,63"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFA78BFA" />
+    <path
+        android:pathData="M74,50 L74,58"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF5EFCA0" />
+
+    <!-- Center Microphone Capsule (cyan -> violet -> emerald gradient) -->
+    <path android:pathData="M54,35 C58.4,35 62,38.6 62,43 L62,55 C62,59.4 58.4,63 54,63 C49.6,63 46,59.4 46,55 L46,43 C46,38.6 49.6,35 54,35 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="46"
+                android:startY="35"
+                android:endX="62"
+                android:endY="63"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF7CE8FF" />
+                <item android:offset="0.52" android:color="#FF818CF8" />
+                <item android:offset="1" android:color="#FF34D399" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle highlight stripe inside mic capsule -->
+    <path
+        android:pathData="M50,41 L50,52"
+        android:strokeWidth="2.1"
+        android:strokeLineCap="round"
+        android:strokeColor="#99FFFFFF" />
+
+    <!-- Mic cradle & stand -->
+    <path
+        android:pathData="M41.5,54 C41.5,61 47,66.5 54,66.5 C61,66.5 66.5,61 66.5,54"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFFFFFFF"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M54,67 L54,73.5"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#FFFFFFFF" />
+    <path
+        android:pathData="M46.5,73.5 L61.5,73.5"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:strokeColor="#FF7CE8FF" />
+</vector>
