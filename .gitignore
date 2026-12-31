@@ -1,3 +1,6 @@
+# Portable local Windows binaries (Python & FFmpeg)
+tools/
+
 # Local runtime / cache
 .server.pid
 __pycache__/

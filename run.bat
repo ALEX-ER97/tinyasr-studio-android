@@ -7,12 +7,20 @@ set "PORT=8765"
 set "URL=http://127.0.0.1:%PORT%/"
 set "PID_FILE=%~dp0.server.pid"
 
-:: Check Python availability
-where python >nul 2>&1
-if errorlevel 1 (
-    echo [ERROR] Python not found in PATH. Please install Python 3.
-    pause
-    exit /b 1
+:: Prefer bundled portable Python inside tools\python\, else fallback to system Python
+set "PY_EXE="
+if exist "%~dp0tools\python\python.exe" (
+    set "PY_EXE=%~dp0tools\python\python.exe"
+    echo [INFO] Using portable Python: tools\python\python.exe
+) else (
+    where python >nul 2>&1
+    if not errorlevel 1 (
+        set "PY_EXE=python"
+    ) else (
+        echo [ERROR] Python not found in tools\python\ or PATH. Please install Python 3.
+        pause
+        exit /b 1
+    )
 )
 
 :: Check if server is already listening on port 8765
@@ -36,7 +44,7 @@ echo   Stop: Run stopkill.bat to terminate the server
 echo ============================================================
 
 :: Launch server.py in its own minimized window and record PID via PowerShell
-for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$p = Start-Process -FilePath 'python' -ArgumentList '\"%~dp0server.py\" --no-browser' -WorkingDirectory '%~dp0' -WindowStyle Minimized -PassThru; $p.Id"`) do (
+for /f "usebackq delims=" %%p in (`powershell -NoProfile -Command "$p = Start-Process -FilePath '%PY_EXE%' -ArgumentList '\"%~dp0server.py\" --no-browser' -WorkingDirectory '%~dp0' -WindowStyle Minimized -PassThru; $p.Id"`) do (
     echo %%p> "%PID_FILE%"
     set "SERVER_PID=%%p"
 )

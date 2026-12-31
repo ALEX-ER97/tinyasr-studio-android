@@ -41,7 +41,17 @@ mimetypes.add_type("application/octet-stream", ".tzf")
 mimetypes.add_type("application/octet-stream", ".tpar")
 mimetypes.add_type("application/octet-stream", ".onnx")
 
-FFMPEG_PATH = shutil.which("ffmpeg")
+def _find_ffmpeg() -> str | None:
+    local_win = ROOT / "tools" / "ffmpeg" / "ffmpeg.exe"
+    if local_win.is_file():
+        return str(local_win)
+    local_unix = ROOT / "tools" / "ffmpeg" / "ffmpeg"
+    if local_unix.is_file():
+        return str(local_unix)
+    return shutil.which("ffmpeg")
+
+
+FFMPEG_PATH = _find_ffmpeg()
 
 
 class TinyASRHandler(SimpleHTTPRequestHandler):
