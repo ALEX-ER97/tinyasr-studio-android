@@ -171,5 +171,24 @@ object AppUpdater {
     }
 
     fun formatMb(bytes: Long): String =
-        if (bytes <= 0) "?" else "%.1f MB".format(bytes / (1024.0 * 1024.0))
+        if (bytes <= 0) "0.0 MB" else "%.1f MB".format(bytes / (1024.0 * 1024.0))
+
+    /** Returns Pair(fileCount, totalBytes) of downloaded update APKs in cache. */
+    fun getCachedApksStats(context: Context): Pair<Int, Long> {
+        val dir = File(context.cacheDir, "updates")
+        if (!dir.exists()) return 0 to 0L
+        val files = dir.listFiles()?.filter { it.isFile } ?: return 0 to 0L
+        return files.size to files.sumOf { it.length() }
+    }
+
+    /** Deletes ALL downloaded update APKs and partial files from cache. */
+    fun clearDownloadedApks(context: Context): Int {
+        val dir = File(context.cacheDir, "updates")
+        if (!dir.exists()) return 0
+        var removed = 0
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.delete()) removed++
+        }
+        return removed
+    }
 }

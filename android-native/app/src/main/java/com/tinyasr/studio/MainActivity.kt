@@ -52,7 +52,15 @@ class MainActivity : ComponentActivity() {
     private var updateError = mutableStateOf<String?>(null)
     private var downloadingTag = mutableStateOf<String?>(null)
     private var downloadProgress = mutableStateOf(0f)
+    private var cachedApksCount = mutableStateOf(0)
+    private var cachedApksBytes = mutableStateOf(0L)
     private var lastCrashLog = mutableStateOf<String?>(null)
+
+    private fun refreshCachedApks() {
+        val (cnt, bytes) = AppUpdater.getCachedApksStats(this)
+        cachedApksCount.value = cnt
+        cachedApksBytes.value = bytes
+    }
 
     private fun installCrashLogger() {
         val prev = Thread.getDefaultUncaughtExceptionHandler()
@@ -80,6 +88,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         installCrashLogger()
+        refreshCachedApks()
         engine = TinyAsrEngine(this)
         loadHistory()
         val ver = try { engine.version() } catch (_: Throwable) { 0 }
@@ -145,6 +154,13 @@ class MainActivity : ComponentActivity() {
                 downloadProgress = downloadProgress.value,
                 onCheckUpdates = { checkForAppUpdates() },
                 onInstallRelease = { rel -> downloadAndInstallRelease(rel) },
+                cachedApksCount = cachedApksCount.value,
+                cachedApksBytes = cachedApksBytes.value,
+                onCleanApks = {
+                    val removed = AppUpdater.clearDownloadedApks(this)
+                    refreshCachedApks()
+                    toast(if (removed > 0) "Cleaned $removed downloaded APK(s)!" else "No cached APKs to clean")
+                },
                 lastCrashLog = lastCrashLog.value,
                 onCopyCrashLog = { lastCrashLog.value?.let { copyText(it) } },
                 onClearCrashLog = {
@@ -182,9 +198,11 @@ class MainActivity : ComponentActivity() {
                 val apkFile = AppUpdater.downloadApk(this@MainActivity, release) { frac, _, _ ->
                     runOnUiThread { downloadProgress.value = frac }
                 }
+                refreshCachedApks()
                 toast("Opening installer for ${release.tag}…")
                 AppUpdater.installApk(this@MainActivity, apkFile)
             } catch (e: Exception) {
+                refreshCachedApks()
                 updateError.value = "Download error: ${e.message}"
                 toast("Download failed: ${e.message}")
             } finally {

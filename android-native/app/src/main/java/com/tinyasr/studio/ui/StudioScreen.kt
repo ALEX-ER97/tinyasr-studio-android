@@ -81,6 +81,9 @@ fun StudioScreen(
     downloadProgress: Float,
     onCheckUpdates: () -> Unit,
     onInstallRelease: (AppRelease) -> Unit,
+    cachedApksCount: Int = 0,
+    cachedApksBytes: Long = 0L,
+    onCleanApks: () -> Unit = {},
     lastCrashLog: String? = null,
     onCopyCrashLog: () -> Unit = {},
     onClearCrashLog: () -> Unit = {},
@@ -350,6 +353,18 @@ fun StudioScreen(
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text("Installed: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})", color = pal.textPrimary, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                                 Text("Repo: ${AppUpdater.REPO}", color = pal.textSecondary, fontSize = 11.sp)
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Text(
+                                        "Cached: $cachedApksCount APK (${AppUpdater.formatMb(cachedApksBytes)})",
+                                        color = pal.textSecondary,
+                                        fontSize = 11.sp,
+                                    )
+                                    GlassPill("🗑 Clean APKs", pal.accentRose, pal, onClick = onCleanApks)
+                                }
                                 Button(
                                     onClick = onCheckUpdates,
                                     enabled = !checkingUpdates && downloadingTag == null,
