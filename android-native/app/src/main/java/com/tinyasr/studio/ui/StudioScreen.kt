@@ -68,6 +68,7 @@ fun StudioScreen(
     onSelectAutoHiScript: (String) -> Unit,
     beam: Int,
     onToggleBeam: () -> Unit,
+    onSelectBeam: (Int) -> Unit,
     lowCpu: Boolean,
     onToggleLowCpu: (Boolean) -> Unit,
     threads: Int,
@@ -323,6 +324,7 @@ fun StudioScreen(
                 onSelectLang = onSelectLang,
                 onSelectAutoHiScript = onSelectAutoHiScript,
                 onToggleBeam = onToggleBeam,
+                onSelectBeam = onSelectBeam,
                 onUpdateThreads = onUpdateThreads,
                 onUpdateSrtChars = onUpdateSrtChars,
                 onToggleTinypar = onToggleTinypar,
@@ -1025,6 +1027,12 @@ fun StudioScreen(
                         Text("ENGINE & PERFORMANCE", color = pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
                         Text("CPU Threads: $threads (higher = faster)", color = pal.textPrimary, fontSize = 12.sp)
                         Slider(value = threads.toFloat(), onValueChange = { onUpdateThreads(it.toInt()) }, valueRange = 1f..4f, steps = 2)
+                        Text("Beam Width: B$beam (higher = more accurate)", color = pal.textPrimary, fontSize = 12.sp)
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf(1 to "B1 Fast", 2 to "B2 Bal", 4 to "B4 Best", 8 to "B8 Max").forEach { (b, lbl) ->
+                                GlassPill(lbl, if (beam == b) Color.White else pal.accentAmber, pal, active = beam == b) { onSelectBeam(b) }
+                            }
+                        }
                         Text("Auto Hindi Script: $autoHiScript", color = pal.textPrimary, fontSize = 12.sp)
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             GlassPill("hi (HI+EN)", if (autoHiScript == "hi") Color.White else pal.accentAmber, pal, active = autoHiScript == "hi") { onSelectAutoHiScript("hi") }
@@ -1321,6 +1329,7 @@ private fun StudioSidebarContent(
     onSelectLang: (String) -> Unit,
     onSelectAutoHiScript: (String) -> Unit,
     onToggleBeam: () -> Unit,
+    onSelectBeam: (Int) -> Unit,
     onUpdateThreads: (Int) -> Unit,
     onUpdateSrtChars: (Int) -> Unit,
     onToggleTinypar: (Boolean) -> Unit,
@@ -1415,6 +1424,12 @@ private fun StudioSidebarContent(
                 GlassPill("hi (HI+EN)", if (autoHiScript == "hi") Color.White else pal.accentAmber, pal, active = autoHiScript == "hi") { onSelectAutoHiScript("hi") }
                 GlassPill("hi-Deva", if (autoHiScript == "hi-Deva") Color.White else pal.accentRose, pal, active = autoHiScript == "hi-Deva") { onSelectAutoHiScript("hi-Deva") }
                 GlassPill(if (beam <= 1) "⚡ B1 Fast" else "🎯 B$beam", pal.accentCyan, pal, onClick = onToggleBeam)
+            }
+            Text("Beam Width: B$beam", color = pal.textPrimary, fontSize = 11.5.sp)
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                listOf(1 to "B1 Fast", 2 to "B2 Bal", 4 to "B4 Best", 8 to "B8 Max").forEach { (b, lbl) ->
+                    GlassPill(lbl, if (beam == b) Color.White else pal.accentAmber, pal, active = beam == b) { onSelectBeam(b) }
+                }
             }
             Text("CPU Threads: $threads", color = pal.textPrimary, fontSize = 11.5.sp)
             Slider(value = threads.toFloat(), onValueChange = { onUpdateThreads(it.toInt()) }, valueRange = 1f..4f, steps = 2)

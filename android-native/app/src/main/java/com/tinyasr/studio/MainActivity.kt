@@ -361,6 +361,7 @@ class MainActivity : ComponentActivity() {
                 onSelectAutoHiScript = { autoHiScript.value = it; prefs.autoHiScript = it },
                 beam = beam.value,
                 onToggleBeam = { beam.value = if (beam.value <= 1) 4 else 1; prefs.beam = beam.value },
+                onSelectBeam = { b -> beam.value = b; prefs.beam = b; toast("Beam set to B$b") },
                 lowCpu = lowCpu.value,
                 onToggleLowCpu = { lowCpu.value = it; prefs.lowCpu = it },
                 threads = threads.value,

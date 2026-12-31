@@ -45,6 +45,7 @@ const DEFAULT_SETTINGS = {
   relaxed: true,
   tinypar: true,
   ffmpeg: true,
+  cleanAudio: false,
   preload: false,
   srtChars: 42,
   srtDur: 5,
@@ -480,6 +481,7 @@ function syncSettingsUI() {
   $("setRelaxed").checked = !!settings.relaxed;
   $("setTinypar").checked = !!settings.tinypar;
   $("setFfmpeg").checked = !!settings.ffmpeg;
+  $("setCleanAudio").checked = !!settings.cleanAudio;
   $("setPreload").checked = !!settings.preload;
 
   $("setSrtChars").value = String(settings.srtChars);
@@ -1272,6 +1274,20 @@ function encodeWav(chunks) {
 // -------------------- File Decoding (Low peak RAM — avoids redundant buffer copy) --------------------
 async function decodeAudioTo16k(file) {
   let rawBuf = await file.arrayBuffer();
+  // When Audio Boost / Denoise is enabled, run highpass=80Hz + afftdn + loudnorm via local bundled FFmpeg!
+  if (settings.cleanAudio && settings.ffmpeg && serverInfo?.ffmpeg) {
+    setStatus(`Cleaning & boosting ${esc(file.name)} via FFmpeg (highpass + denoise + loudnorm)…`, "busy", "Cleaning");
+    const resp = await fetch("/api/convert", {
+      method: "POST",
+      headers: { "X-Filename": file.name, "X-Clean-Audio": "1" },
+      body: rawBuf,
+    });
+    rawBuf = null;
+    if (!resp.ok) { let msg = "FFmpeg denoise failed"; try { msg = (await resp.json()).error || msg; } catch {} throw new Error(msg); }
+    const wavBuf = await resp.arrayBuffer();
+    const tmp = new AudioContext(); const dec = await tmp.decodeAudioData(wavBuf); tmp.close();
+    return dec.getChannelData(0).slice();
+  }
   try {
     const tmp = new AudioContext();
     const fallbackBuf = (settings.ffmpeg && serverInfo?.ffmpeg) ? rawBuf.slice(0) : null;
@@ -2251,6 +2267,7 @@ function bindEvents() {
       fd.append("audio", lastFileObj, lastFileObj.name);
       fd.append("startSec", String(sSec));
       if (eStr) fd.append("endSec", String(eSec));
+      if (settings.cleanAudio) fd.append("clean", "1");
       const resp = await fetch("/api/trim", { method: "POST", body: fd });
       if (!resp.ok) { let msg = "Trim failed"; try { msg = (await resp.json()).error || msg; } catch {} throw new Error(msg); }
       const blob = await resp.blob();
@@ -2418,6 +2435,10 @@ function bindEvents() {
   $("setRelaxed").addEventListener("change", e => { settings.relaxed = e.target.checked; saveSettings(); });
   $("setTinypar").addEventListener("change", e => { settings.tinypar = e.target.checked; saveSettings(); if (worker) worker.postMessage({ type: "setPara", enabled: settings.tinypar }); renderPacksStatus(); });
   $("setFfmpeg").addEventListener("change", e => { settings.ffmpeg = e.target.checked; saveSettings(); });
+  $("setCleanAudio").addEventListener("change", e => {
+    settings.cleanAudio = e.target.checked; saveSettings();
+    toast(e.target.checked ? "Audio Boost / Denoise ON (highpass + afftdn + loudnorm)" : "Audio Boost / Denoise OFF");
+  });
   $("setPreload").addEventListener("change", e => { settings.preload = e.target.checked; saveSettings(); });
 
   $("setSrtChars").addEventListener("input", e => { settings.srtChars = Number(e.target.value); $("valSrtChars").textContent = String(settings.srtChars); saveSettings(); });

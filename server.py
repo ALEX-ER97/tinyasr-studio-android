@@ -424,6 +424,8 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
             cmd = [FFMPEG_PATH, "-y", "-ss", f"{start_sec:.3f}", "-i", str(in_path)]
             if end_sec is not None:
                 cmd += ["-t", f"{(end_sec - start_sec):.3f}"]
+            if fields.get("clean", "0") == "1":
+                cmd += ["-af", "highpass=f=80,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11"]
             cmd += ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(out_path)]
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
             if proc.returncode != 0:
@@ -487,16 +489,11 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
                     f.write(chunk)
                     remaining -= len(chunk)
 
-            cmd = [
-                FFMPEG_PATH,
-                "-y",
-                "-i", in_path,
-                "-vn",
-                "-ac", "1",
-                "-ar", "16000",
-                "-c:a", "pcm_s16le",
-                out_path,
-            ]
+            clean_audio = self.headers.get("X-Clean-Audio", "0") == "1"
+            cmd = [FFMPEG_PATH, "-y", "-i", in_path, "-vn"]
+            if clean_audio:
+                cmd += ["-af", "highpass=f=80,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11"]
+            cmd += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", out_path]
             proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
             if proc.returncode != 0:
                 err_msg = proc.stderr.decode("utf-8", "replace")[-400:]
