@@ -36,6 +36,7 @@ class TinyAsrEngine(private val context: Context) {
     var ctxScore: Float = 1.5f
 
     private external fun nativeVersion(): Int
+    private external fun nativeLastError(): String
     private external fun nativeLoadModel(asrPath: String, vadPath: String, paraPath: String, threads: Int): Long
     private external fun nativeSetThreads(handle: Long, threads: Int)
     private external fun nativeSetPara(handle: Long, paraPath: String): Int
@@ -60,6 +61,7 @@ class TinyAsrEngine(private val context: Context) {
     private external fun nativeLidFree(lidHandle: Long)
 
     fun version(): Int = nativeVersion()
+    fun nativeError(): String = try { nativeLastError() } catch (_: Throwable) { "" }
 
     fun isHiLoaded(): Boolean = hiHandle != 0L
     fun isEnLoaded(): Boolean = enHandle != 0L
@@ -92,14 +94,14 @@ class TinyAsrEngine(private val context: Context) {
                         if (hiHandle != 0L) return@withContext true
                         val asr = ensureUnpacked("hi-mr-ur.tzf.gz", "hi-mr-ur.tzf")
                         hiHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, activeThreads)
-                        if (hiHandle == 0L) lastError = "Failed loading Hindi model (${asr.length()} bytes)"
+                        if (hiHandle == 0L) lastError = nativeError().ifBlank { "Failed loading Hindi model (${asr.length()} bytes)" }
                         hiHandle != 0L
                     }
                     "en" -> {
                         if (enHandle != 0L) return@withContext true
                         val asr = ensureUnpacked("en-ru-uk.tzf.gz", "en-ru-uk.tzf")
                         enHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, activeThreads)
-                        if (enHandle == 0L) lastError = "Failed loading English model (${asr.length()} bytes)"
+                        if (enHandle == 0L) lastError = nativeError().ifBlank { "Failed loading English model (${asr.length()} bytes)" }
                         enHandle != 0L
                     }
                     else -> false

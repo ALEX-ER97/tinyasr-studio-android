@@ -38,10 +38,17 @@ static std::vector<uint8_t> readFileBytes(const std::string& path) {
     return buf;
 }
 
+static std::string g_last_error;
+
 // ---------------- Core Library Info ----------------
 extern "C" JNIEXPORT jint JNICALL
 Java_com_tinyasr_studio_TinyAsrEngine_nativeVersion(JNIEnv*, jobject) {
     return static_cast<jint>(tinyasr_version());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_tinyasr_studio_TinyAsrEngine_nativeLastError(JNIEnv* env, jobject) {
+    return stdToJstr(env, g_last_error.c_str());
 }
 
 // ---------------- Model Lifecycle ----------------
@@ -55,14 +62,16 @@ Java_com_tinyasr_studio_TinyAsrEngine_nativeLoadModel(
     char err[512] = {0};
     tinyasr_models* m = tinyasr_load_file(asr.c_str(), vad.c_str(), err, sizeof(err));
     if (!m) {
-        LOGE("tinyasr_load_file failed: %s", err);
+        g_last_error = std::string("tinyasr_load_file: ") + err;
+        LOGE("%s", g_last_error.c_str());
         return 0;
     }
 
     if (!para.empty()) {
         char perr[256] = {0};
         if (!tinyasr_set_para_file(m, para.c_str(), perr, sizeof(perr))) {
-            LOGE("tinyasr_set_para_file warning: %s", perr);
+            g_last_error = std::string("tinypar warning: ") + perr;
+            LOGE("%s", g_last_error.c_str());
         }
     }
 
@@ -113,7 +122,10 @@ Java_com_tinyasr_studio_TinyAsrEngine_nativeSessionNew(
         static_cast<uint32_t>(beam),
         lowCpu ? 1 : 0,
         err, sizeof(err));
-    if (!s) LOGE("tinyasr_session_new failed: %s", err);
+    if (!s) {
+        g_last_error = std::string("tinyasr_session_new: ") + err;
+        LOGE("%s", g_last_error.c_str());
+    }
     return reinterpret_cast<jlong>(s);
 }
 
@@ -171,7 +183,10 @@ Java_com_tinyasr_studio_TinyAsrEngine_nativeFileNew(
         l.c_str(),
         static_cast<uint32_t>(beam),
         err, sizeof(err));
-    if (!f) LOGE("tinyasr_file_new failed: %s", err);
+    if (!f) {
+        g_last_error = std::string("tinyasr_file_new: ") + err;
+        LOGE("%s", g_last_error.c_str());
+    }
     return reinterpret_cast<jlong>(f);
 }
 

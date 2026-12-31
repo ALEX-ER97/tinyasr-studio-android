@@ -240,6 +240,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val activeLang = if (langMode.value == "auto") "hi" else langMode.value
                 val pack = if (activeLang == "en") "en" else "hi"
+                withContext(Dispatchers.Main) { status.value = "Unpacking & loading $pack model…" }
                 val ok = engine.loadPack(pack)
                 if (!ok) {
                     withContext(Dispatchers.Main) {
@@ -248,23 +249,30 @@ class MainActivity : ComponentActivity() {
                     }
                     return@launch
                 }
+                withContext(Dispatchers.Main) { status.value = "Starting $activeLang session…" }
                 session = engine.startSession(activeLang, beam.value, lowCpu = false)
                 if (session == 0L) {
+                    val errMsg = engine.nativeError().ifBlank { "Failed to start TinyASR session" }
                     withContext(Dispatchers.Main) {
                         isRecording.value = false
-                        status.value = "Failed to start TinyASR session"
+                        status.value = errMsg
                     }
                     return@launch
                 }
+                withContext(Dispatchers.Main) { status.value = "Opening microphone…" }
                 recorder = AudioHelper.createMicRecorder()
                 val shortBuf = ShortArray(640)
                 val localWave = MutableList(44) { 0.1f }
                 recorder.startRecording()
-                withContext(Dispatchers.Main) { status.value = "Listening ($activeLang)…" }
+                withContext(Dispatchers.Main) { status.value = "● Listening ($activeLang)… Speak now" }
 
                 while (isRecording.value) {
                     val n = recorder.read(shortBuf, 0, shortBuf.size)
-                    if (n <= 0) continue
+                    if (n < 0) {
+                        withContext(Dispatchers.Main) { status.value = "Mic read error: $n" }
+                        break
+                    }
+                    if (n == 0) continue
                     val fChunk = FloatArray(n)
                     var peak = 0f
                     for (i in 0 until n) {
@@ -321,19 +329,50 @@ class MainActivity : ComponentActivity() {
         if (raw.isBlank()) return
         try {
             val arr = JSONArray(raw)
+            var partialStr = ""
+            var sawPartial = false
             for (i in 0 until arr.length()) {
                 val ev = arr.getJSONObject(i)
-                val type = ev.optString("type")
-                if (type == "commit" || type == "replace") {
-                    val ws = ev.optJSONArray("words") ?: continue
-                    withContext(Dispatchers.Main) {
-                        if (type == "replace") words.clear()
-                        for (j in 0 until ws.length()) {
-                            val w = ws.getJSONObject(j)
-                            words.add(WordToken(w.getString("text"), w.optDouble("start", 0.0), w.optDouble("end", 0.0), w.optBoolean("join", false)))
+                when (ev.optString("type")) {
+                    "commit", "replace" -> {
+                        val ws = ev.optJSONArray("words") ?: continue
+                        withContext(Dispatchers.Main) {
+                            if (ev.optString("type") == "replace") words.clear()
+                            for (j in 0 until ws.length()) {
+                                val w = ws.getJSONObject(j)
+                                words.add(WordToken(w.getString("text"), w.optDouble("start", 0.0), w.optDouble("end", 0.0), w.optBoolean("join", false)))
+                            }
+                            transcriptText.value = ExportHelper.wordsToText(words)
                         }
-                        transcriptText.value = ExportHelper.wordsToText(words)
+                        sawPartial = false
                     }
+                    "partial" -> {
+                        val sb = StringBuilder()
+                        val open = ev.optJSONArray("open")
+                        val tail = ev.optJSONArray("tail")
+                        if (open != null) {
+                            for (j in 0 until open.length()) {
+                                val w = open.getJSONObject(j)
+                                if (sb.isNotEmpty() && !w.optBoolean("join", false)) sb.append(' ')
+                                sb.append(w.getString("text"))
+                            }
+                        }
+                        if (tail != null) {
+                            for (j in 0 until tail.length()) {
+                                val w = tail.getJSONObject(j)
+                                if (sb.isNotEmpty() && !w.optBoolean("join", false)) sb.append(' ')
+                                sb.append(w.getString("text"))
+                            }
+                        }
+                        partialStr = sb.toString()
+                        sawPartial = true
+                    }
+                }
+            }
+            if (sawPartial) {
+                withContext(Dispatchers.Main) {
+                    val base = ExportHelper.wordsToText(words)
+                    transcriptText.value = if (base.isBlank()) partialStr else if (partialStr.isBlank()) base else "$base $partialStr"
                 }
             }
         } catch (_: Throwable) {
