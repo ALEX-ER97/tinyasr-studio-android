@@ -20,6 +20,7 @@
 -keep class com.tinyasr.studio.SmartFeatures { *; }
 -keep class com.tinyasr.studio.SmartBenchmarkResult { *; }
 -keep class com.tinyasr.studio.StudioPrefs { *; }
+-keep class com.tinyasr.studio.DiagnosticsLogger { *; }
 -keep class com.tinyasr.studio.ui.BatchItemUi { *; }
 
 # Keep AndroidX FileProvider

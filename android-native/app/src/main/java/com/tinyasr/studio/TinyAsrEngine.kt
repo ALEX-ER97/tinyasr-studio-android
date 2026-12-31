@@ -28,6 +28,7 @@ class TinyAsrEngine(private val context: Context) {
     @Volatile private var activeThreads: Int = 2
     @Volatile private var useTinypar: Boolean = true
     @Volatile var lastError: String? = null
+    private val activeNativeOps = java.util.concurrent.atomic.AtomicInteger(0)
 
     // Context biasing
     var ctxTitle: String = ""
@@ -102,6 +103,7 @@ class TinyAsrEngine(private val context: Context) {
 
     suspend fun loadPack(pack: String, threads: Int = activeThreads, tinypar: Boolean = useTinypar): Boolean =
         withContext(Dispatchers.IO) {
+            activeNativeOps.incrementAndGet()
             try {
                 lastError = null
                 val maxCores = Runtime.getRuntime().availableProcessors().coerceIn(4, 32)
@@ -129,6 +131,8 @@ class TinyAsrEngine(private val context: Context) {
             } catch (e: Throwable) {
                 lastError = e.message ?: e::class.java.simpleName
                 false
+            } finally {
+                activeNativeOps.decrementAndGet()
             }
         }
 
@@ -188,37 +192,42 @@ class TinyAsrEngine(private val context: Context) {
 
     /** Reads only the first 30 seconds from a disk-backed PCM file for instant LID (< 2 MB RAM). */
     suspend fun detectLanguageFromDisk(diskPcm: DiskPcm): Pair<String, Float>? = withContext(Dispatchers.IO) {
-        if (lidHandle == 0L) {
-            val vad = ensureUnpacked("silero_vad.onnx")
-            val lid = ensureUnpacked("tinylid.bin")
-            lidHandle = nativeLidLoad(lid.absolutePath, vad.absolutePath, activeThreads)
-        }
-        if (lidHandle == 0L) return@withContext null
-        val capSamples = minOf(30L * 16000L, diskPcm.samples).toInt()
-        if (capSamples <= 0) return@withContext null
-        val byteBuf = ByteArray(capSamples * 2)
-        val got = diskPcm.file.inputStream().use { inp ->
-            var off = 0
-            while (off < byteBuf.size) {
-                val n = inp.read(byteBuf, off, byteBuf.size - off)
-                if (n <= 0) break
-                off += n
+        activeNativeOps.incrementAndGet()
+        try {
+            if (lidHandle == 0L) {
+                val vad = ensureUnpacked("silero_vad.onnx")
+                val lid = ensureUnpacked("tinylid.bin")
+                lidHandle = nativeLidLoad(lid.absolutePath, vad.absolutePath, activeThreads)
             }
-            off
+            if (lidHandle == 0L) return@withContext null
+            val capSamples = minOf(30L * 16000L, diskPcm.samples).toInt()
+            if (capSamples <= 0) return@withContext null
+            val byteBuf = ByteArray(capSamples * 2)
+            val got = diskPcm.file.inputStream().use { inp ->
+                var off = 0
+                while (off < byteBuf.size) {
+                    val n = inp.read(byteBuf, off, byteBuf.size - off)
+                    if (n <= 0) break
+                    off += n
+                }
+                off
+            }
+            val nSamples = got / 2
+            if (nSamples <= 0) return@withContext null
+            val slice = FloatArray(nSamples) { i ->
+                val lo = byteBuf[i * 2].toInt() and 0xFF
+                val hi = byteBuf[i * 2 + 1].toInt()
+                ((hi shl 8) or lo).toShort() / 32768f
+            }
+            val res = nativeLidDetect(lidHandle, slice, "hi,en")
+            if (res.isBlank()) return@withContext null
+            val parts = res.split(":")
+            val lang = parts.getOrNull(0) ?: return@withContext null
+            val prob = parts.getOrNull(1)?.toFloatOrNull() ?: 0f
+            lang to prob
+        } finally {
+            activeNativeOps.decrementAndGet()
         }
-        val nSamples = got / 2
-        if (nSamples <= 0) return@withContext null
-        val slice = FloatArray(nSamples) { i ->
-            val lo = byteBuf[i * 2].toInt() and 0xFF
-            val hi = byteBuf[i * 2 + 1].toInt()
-            ((hi shl 8) or lo).toShort() / 32768f
-        }
-        val res = nativeLidDetect(lidHandle, slice, "hi,en")
-        if (res.isBlank()) return@withContext null
-        val parts = res.split(":")
-        val lang = parts.getOrNull(0) ?: return@withContext null
-        val prob = parts.getOrNull(1)?.toFloatOrNull() ?: 0f
-        lang to prob
     }
 
     /**
@@ -235,9 +244,13 @@ class TinyAsrEngine(private val context: Context) {
         val pack = if (lang == "en") "en" else "hi"
         val loaded = loadPack(pack, activeThreads, useTinypar)
         if (!loaded) throw IllegalStateException(lastError ?: "Could not load $pack model pack")
+        activeNativeOps.incrementAndGet()
         val mh = handleForLang(lang)
-        val fh = nativeFileNew(mh, lang, beam)
-        require(fh != 0L) { nativeError().ifBlank { "Could not start TinyASR file transcription for $lang" } }
+        val fh = try { nativeFileNew(mh, lang, beam) } catch (t: Throwable) { activeNativeOps.decrementAndGet(); throw t }
+        if (fh == 0L) {
+            activeNativeOps.decrementAndGet()
+            throw IllegalArgumentException(nativeError().ifBlank { "Could not start TinyASR file transcription for $lang" })
+        }
         if (ctxTitle.isNotBlank() || ctxDesc.isNotBlank() || ctxCaption.isNotBlank()) {
             nativeFileSetContext(fh, ctxTitle, ctxDesc, ctxCaption, ctxScore)
         }
@@ -272,6 +285,7 @@ class TinyAsrEngine(private val context: Context) {
             onProgress(1f)
         } finally {
             nativeFileFree(fh)
+            activeNativeOps.decrementAndGet()
         }
         val elapsedSec = (System.nanoTime() - t0) / 1e9
         val audioSec = diskPcm.durationSec
@@ -330,6 +344,13 @@ class TinyAsrEngine(private val context: Context) {
         }
     }
 
+    fun tryFreeRamIfIdle(): Boolean {
+        if (activeNativeOps.get() > 0) return false
+        freeRam()
+        return true
+    }
+
+    @Synchronized
     fun freeRam() {
         if (hiHandle != 0L) { nativeFreeModel(hiHandle); hiHandle = 0L }
         if (enHandle != 0L) { nativeFreeModel(enHandle); enHandle = 0L }

@@ -249,7 +249,11 @@ fun StudioScreen(
     cachedApksBytes: Long,
     onCleanApks: () -> Unit,
     lastCrashLog: String?,
+    diagErrorCount: Int,
+    onBuildFullDiagReport: () -> String,
     onCopyCrashLog: () -> Unit,
+    onShareDiagLog: () -> Unit,
+    onSaveDiagLog: () -> Unit,
     onClearCrashLog: () -> Unit,
 ) {
     val pal = buildGlassPalette(isDark, themePreset, glassAlpha)
@@ -291,6 +295,8 @@ fun StudioScreen(
     var showChaptersDialog by remember { mutableStateOf(false) }
     var showGlobalSearchDialog by remember { mutableStateOf(false) }
     var globalSearchQuery by remember { mutableStateOf("") }
+    var showDiagViewer by remember { mutableStateOf(false) }
+    var diagReportPreview by remember { mutableStateOf("") }
     var localPcUrl by remember(smPcUrl) { mutableStateOf(smPcUrl) }
     var localBannedWords by remember(smBannedWords) { mutableStateOf(smBannedWords) }
     var compareSnapA by remember { mutableStateOf<Pair<String, String>?>(null) }
@@ -529,9 +535,9 @@ fun StudioScreen(
                     val doneCnt = batchItems.count { it.status == "done" }
                     val totEl = batchItems.filter { it.status == "done" }.sumOf { it.elapsedSec }
                     val rem = batchItems.count { it.status == "queued" || it.status == "running" }
-                    val eta = if (batchRunning && doneCnt > 0 && rem > 0) " · ETA ~%.0fs".format((totEl / doneCnt) * rem) else ""
+                    val eta = if (batchRunning && doneCnt > 0 && rem > 0) " · ETA ~${"%.0f".format((totEl / doneCnt) * rem)}s" else ""
                     Text(
-                        "$doneCnt / ${batchItems.size} files · Total: %.1fs$eta".format(totEl),
+                        "$doneCnt / ${batchItems.size} files · Total: ${"%.1f".format(totEl)}s$eta",
                         color = pal.accentCyan, fontSize = 11.sp, fontWeight = FontWeight.Bold,
                     )
                 }
@@ -614,8 +620,8 @@ fun StudioScreen(
                                         if (it.error != null) Text(it.error, color = pal.accentRose, fontSize = 11.sp)
                                         if (it.speedRtf != null) {
                                             val metaHint = if (isDone && !isOpen) " · Tap to view" else ""
-                                            val tookStr = if (it.elapsedSec > 0.05) " · took %.1fs".format(it.elapsedSec) else ""
-                                            Text("${it.detectedLang} · %.1f× RT$tookStr$metaHint".format(it.speedRtf), color = pal.accentCyan, fontSize = 11.sp)
+                                            val tookStr = if (it.elapsedSec > 0.05) " · took ${"%.1f".format(it.elapsedSec)}s" else ""
+                                            Text("${it.detectedLang} · ${"%.1f".format(it.speedRtf)}× RT$tookStr$metaHint", color = pal.accentCyan, fontSize = 11.sp)
                                         }
                                         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                             val nextLang = when (it.langOverride) {
@@ -1120,7 +1126,7 @@ fun StudioScreen(
                                     viewingRelease = releases.firstOrNull { it.tag.removePrefix("v") == BuildConfig.VERSION_NAME }
                                         ?: AppRelease(
                                             tag = "v${BuildConfig.VERSION_NAME}", name = "TinyASR Studio v${BuildConfig.VERSION_NAME}", publishedAt = "Installed",
-                                            notes = "• Added individual ON/OFF toggles for ALL 20 SMART features (#1–#20) inside Settings → SMART Features\n• Disk-backed 16-bit PCM streaming decode & 5s chunked transcription (< 2 MB peak PCM RAM even on 1–3 hour lectures!)\n• onTrimMemory() safe RAM protection + Batch progress throttling + 14 deep-scan bug fixes (Hindi Devanagari regex, Quote Card footer overlap, AudioHelper EOS cutoff fix, full JSON Backup/Restore)",
+                                            notes = "• Fixed crash during file transcription (`UnknownFormatConversionException: Conversion = '·'` caused by unescaped `%` in live progress label)\n• Upgraded Errors & Diagnostics Logger (`DiagnosticsLogger.kt`): rich device/RAM/state crash reports, 40-step breadcrumbs, persistent error timeline (<= 64 KB), View Full Logs modal, Share & Save .TXT\n• Hardened Batch filenames with `%` and ALL `.format()` strings across the app\n• Fixed `onTrimMemory` treating `TRIM_MEMORY_UI_HIDDEN` as critical RAM pressure + added `activeNativeOps` thread-safety in `TinyAsrEngine`",
                                             apkUrl = "", apkName = "", apkSizeBytes = 0L, isLatest = false,
                                         )
                                 }
@@ -1337,23 +1343,83 @@ fun StudioScreen(
                         SettingToggle("Animated Silk Waves", animateWaves, pal, onToggleAnimateWaves)
                         GlassPill("Reset All Defaults", pal.accentRose, pal, onClick = onResetSettings)
 
-                        // CRASH DIAGNOSTICS
-                        if (!lastCrashLog.isNullOrBlank()) {
-                            HorizontalDivider(color = pal.glassBorder)
-                            Text("CRASH DIAGNOSTICS", color = pal.accentRose, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
-                            GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(10.dp)) {
-                                Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                    Text(lastCrashLog.take(360), color = pal.textSecondary, fontSize = 10.sp)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        GlassPill("Copy Log", pal.accentCyan, pal, onClick = onCopyCrashLog)
-                                        GlassPill("Clear", pal.accentRose, pal, onClick = onClearCrashLog)
+                        // DIAGNOSTICS & LOGS (Always available — offline Device + Crash + Error Timeline!)
+                        HorizontalDivider(color = pal.glassBorder)
+                        Text("🩺 DIAGNOSTICS & LOGS", color = if (!lastCrashLog.isNullOrBlank()) pal.accentRose else pal.accentCyan, fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                        GlassCard(pal, Modifier.fillMaxWidth(), RoundedCornerShape(10.dp)) {
+                            Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                val healthLabel = when {
+                                    !lastCrashLog.isNullOrBlank() -> "⚠ Last crash saved · $diagErrorCount error(s)"
+                                    diagErrorCount > 0 -> "● No crashes · $diagErrorCount logged error(s)"
+                                    else -> "✓ Healthy · No crashes or errors"
+                                }
+                                Text(
+                                    healthLabel,
+                                    color = when {
+                                        !lastCrashLog.isNullOrBlank() -> pal.accentRose
+                                        diagErrorCount > 0 -> pal.accentAmber
+                                        else -> pal.accentEmerald
+                                    },
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                if (!lastCrashLog.isNullOrBlank()) {
+                                    Text(lastCrashLog.take(360), color = pal.textSecondary, fontSize = 9.5.sp, lineHeight = 13.sp)
+                                }
+                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    GlassPill("📄 View Logs", pal.accentCyan, pal) {
+                                        diagReportPreview = onBuildFullDiagReport()
+                                        showDiagViewer = true
                                     }
+                                    GlassPill("⧉ Copy Report", pal.accentEmerald, pal, onClick = onCopyCrashLog)
+                                    GlassPill("↗ Share", pal.accentAmber, pal, onClick = onShareDiagLog)
+                                    GlassPill("⬇ .TXT", pal.accentViolet, pal, onClick = onSaveDiagLog)
+                                    GlassPill("🗑 Clear", pal.accentRose, pal, onClick = onClearCrashLog)
                                 }
                             }
                         }
                     }
                 },
                 confirmButton = { TextButton(onClick = { showSettings = false }) { Text("Close") } },
+            )
+        }
+
+        // Diagnostics & Full Logs Viewer Dialog
+        if (showDiagViewer) {
+            AlertDialog(
+                onDismissRequest = { showDiagViewer = false },
+                containerColor = if (isDark) Color(0xF5080E1C) else Color(0xFAFFFFFF),
+                title = {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("🩺 Diagnostics & Event Log", color = pal.accentCyan, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        GlassPill("↻", pal.accentEmerald, pal) { diagReportPreview = onBuildFullDiagReport() }
+                    }
+                },
+                text = {
+                    Column(Modifier.heightIn(max = 430.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            GlassPill("⧉ Copy", pal.accentEmerald, pal, onClick = onCopyCrashLog)
+                            GlassPill("↗ Share", pal.accentAmber, pal, onClick = onShareDiagLog)
+                            GlassPill("⬇ .TXT", pal.accentViolet, pal, onClick = onSaveDiagLog)
+                            GlassPill("🗑 Clear", pal.accentRose, pal) {
+                                onClearCrashLog()
+                                diagReportPreview = onBuildFullDiagReport()
+                            }
+                        }
+                        Box(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                            Text(
+                                diagReportPreview.ifBlank { "No diagnostics available." },
+                                color = pal.textPrimary,
+                                fontSize = 10.sp,
+                                lineHeight = 14.sp,
+                                fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showDiagViewer = false }) { Text("Close") }
+                },
             )
         }
 

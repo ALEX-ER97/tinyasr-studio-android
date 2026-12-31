@@ -180,6 +180,7 @@ class MainActivity : ComponentActivity() {
     private var cachedApksCount = mutableStateOf(0)
     private var cachedApksBytes = mutableStateOf(0L)
     private var lastCrashLog = mutableStateOf<String?>(null)
+    private var diagErrorCount = mutableStateOf(0)
 
     private var pendingSaveContent: String = ""
     private var pendingSaveBytes: ByteArray? = null
@@ -294,18 +295,20 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun currentEngineStateSummary(): String =
+        "lang=${langMode.value} hiScript=${autoHiScript.value} beam=B${beam.value} threads=${threads.value} lowCpu=${lowCpu.value} tinypar=${tinypar.value} " +
+            "hi=${hiLoaded.value} en=${enLoaded.value} lid=${lidLoaded.value} rec=${isRecording.value} fileBusy=$isTranscribingFile batchBusy=${batchRunning.value}"
+
     private fun installCrashLogger() {
-        val prev = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            try {
-                File(filesDir, "last_crash.txt").writeText("Thread: ${thread.name}\n${android.util.Log.getStackTraceString(throwable)}")
-            } catch (_: Throwable) {}
-            prev?.uncaughtException(thread, throwable)
-        }
-        try {
-            val f = File(filesDir, "last_crash.txt")
-            if (f.exists() && f.length() > 0) lastCrashLog.value = f.readText()
-        } catch (_: Throwable) {}
+        DiagnosticsLogger.init(this)
+        DiagnosticsLogger.installCrashHandler(this) { currentEngineStateSummary() }
+        lastCrashLog.value = DiagnosticsLogger.readCrashLog(this)
+        diagErrorCount.value = DiagnosticsLogger.errorCount
+    }
+
+    private fun logDiagError(tag: String, msg: String, err: Throwable? = null) {
+        DiagnosticsLogger.error(tag, msg, err)
+        diagErrorCount.value = DiagnosticsLogger.errorCount
     }
 
     private fun loadAllPrefs() {
@@ -450,7 +453,7 @@ class MainActivity : ComponentActivity() {
                 threads.value = r.threads; prefs.threads = r.threads; engine.setThreads(r.threads)
                 beam.value = r.beam; prefs.beam = r.beam
                 lowCpu.value = r.lowCpu; prefs.lowCpu = r.lowCpu
-                smartBenchNote.value = "${r.tier} (${r.ms}ms · ${r.cores}C · %.1fGB) → Auto ${r.threads}T · B${r.beam}".format(r.ramGb)
+                smartBenchNote.value = "${r.tier} (${r.ms}ms · ${r.cores}C · ${"%.1f".format(r.ramGb)}GB) → Auto ${r.threads}T · B${r.beam}"
             }
         }
         // Lightweight 1.8s Live Telemetry Ticker (skips work when backgrounded — 0% idle battery!)
@@ -575,7 +578,7 @@ class MainActivity : ComponentActivity() {
                         threads.value = r.threads; prefs.threads = r.threads; engine.setThreads(r.threads)
                         beam.value = r.beam; prefs.beam = r.beam
                         lowCpu.value = r.lowCpu; prefs.lowCpu = r.lowCpu
-                        smartBenchNote.value = "${r.tier} (${r.ms}ms · ${r.cores}C · %.1fGB) → ${r.threads}T · B${r.beam}".format(r.ramGb)
+                        smartBenchNote.value = "${r.tier} (${r.ms}ms · ${r.cores}C · ${"%.1f".format(r.ramGb)}GB) → ${r.threads}T · B${r.beam}"
                         toast("Benchmark: ${r.tier} (${r.threads}T · B${r.beam})")
                     }
                 },
@@ -880,10 +883,31 @@ class MainActivity : ComponentActivity() {
                     toast(if (r > 0) "Cleaned $r APK(s)!" else "No cached APKs")
                 },
                 lastCrashLog = lastCrashLog.value,
-                onCopyCrashLog = { lastCrashLog.value?.let { copyText(it) } },
+                diagErrorCount = diagErrorCount.value,
+                onBuildFullDiagReport = { DiagnosticsLogger.buildFullReport(this, currentEngineStateSummary()) },
+                onCopyCrashLog = {
+                    val report = DiagnosticsLogger.buildFullReport(this, currentEngineStateSummary())
+                    copyText(report)
+                    toast("Full diagnostics report copied!")
+                },
+                onShareDiagLog = {
+                    val report = DiagnosticsLogger.buildFullReport(this, currentEngineStateSummary())
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "TinyASR Studio v${BuildConfig.VERSION_NAME} Diagnostics")
+                        putExtra(Intent.EXTRA_TEXT, report)
+                    }, "Share Diagnostics Log"))
+                },
+                onSaveDiagLog = {
+                    pendingSaveBytes = null
+                    pendingSaveContent = DiagnosticsLogger.buildFullReport(this, currentEngineStateSummary())
+                    saveDocLauncher.launch("tinyasr-diagnostics-${System.currentTimeMillis() / 1000}.txt")
+                },
                 onClearCrashLog = {
-                    try { File(filesDir, "last_crash.txt").delete() } catch (_: Throwable) {}
-                    lastCrashLog.value = null; toast("Crash log cleared")
+                    DiagnosticsLogger.clearAll(this)
+                    lastCrashLog.value = null
+                    diagErrorCount.value = 0
+                    toast("Diagnostics & crash logs cleared")
                 },
             )
         }
@@ -1124,9 +1148,10 @@ class MainActivity : ComponentActivity() {
                     if (openedBatchId == e.id) {
                         words.clear(); words.addAll(e.words); transcriptText.value = e.text
                         speedRtf.value = rtf; lidBadge.value = chosen.uppercase()
-                        status.value = "Batch: ${e.name} ($chosen) · %.1f× RT".format(rtf)
+                        status.value = "Batch: ${e.name} ($chosen) · ${"%.1f".format(rtf)}× RT"
                     }
                 } catch (ex: Throwable) {
+                    logDiagError("batch", "File failed: ${e.name}", ex)
                     e.status = "error"; e.error = ex.message ?: "Failed"
                 } finally {
                     try { batchPcmFile.delete() } catch (_: Throwable) {}
@@ -1245,6 +1270,7 @@ class MainActivity : ComponentActivity() {
                 }
                 parseSessionEvents(engine.finishSession(session))
             } catch (e: Throwable) {
+                logDiagError("mic", "Recording error", e)
                 withContext(Dispatchers.Main) { isRecording.value = false; status.value = "Mic error: ${e.message}" }
             } finally {
                 isRecPaused.value = false
@@ -1368,6 +1394,7 @@ class MainActivity : ComponentActivity() {
             } catch (e: Throwable) {
                 decodeTicker.cancel()
                 try { tmpPcm.delete() } catch (_: Throwable) {}
+                logDiagError("decode", "Decode failed", e)
                 if (mySeq == pcmSeq) {
                     status.value = "Decode error: ${e.message}"; progress.value = 0f; telVadState.value = "idle"
                 }
@@ -1404,11 +1431,12 @@ class MainActivity : ComponentActivity() {
                         val el = (System.nanoTime() - t0) / 1e9
                         val eta = if (p > 0.04f) el * (1f - p) / p else 0.0
                         val liveRtf = if (el > 0.2) (audioSec * p) / el else 0.0
-                        val etaTxt = if (eta > 0.2) " · ETA ~%.0fs".format(eta) else ""
+                        val elStr = "%.1f".format(el)
+                        val etaTxt = if (eta > 0.2) " · ETA ~${"%.0f".format(eta)}s" else ""
                         runOnUiThread {
                             if (liveRtf > 0) speedRtf.value = liveRtf
-                            status.value = "Transcribing $pct% · %.1fs$etaTxt".format(el)
-                            telTimeText.value = "$pct% · %.1fs$etaTxt".format(el)
+                            status.value = "Transcribing $pct% · ${elStr}s$etaTxt"
+                            telTimeText.value = "$pct% · ${elStr}s$etaTxt"
                         }
                     },
                     onWords = { newWs ->
@@ -1432,6 +1460,7 @@ class MainActivity : ComponentActivity() {
                 status.value = "Done ($chosenLang) · %.1f× RT · %.1fs took".format(rtf, totalSec)
                 progress.value = 0f; telVadState.value = "idle"; lastDecodeSec = 0.0
             } catch (e: Throwable) {
+                logDiagError("asr_disk", "Transcription failed", e)
                 status.value = "Error: ${e.message}"; progress.value = 0f; telVadState.value = "idle"
             } finally {
                 isTranscribingFile = false
@@ -1470,11 +1499,12 @@ class MainActivity : ComponentActivity() {
                         val el = (System.nanoTime() - t0) / 1e9
                         val eta = if (p > 0.04f) el * (1f - p) / p else 0.0
                         val liveRtf = if (el > 0.2) (audioSec * p) / el else 0.0
-                        val etaTxt = if (eta > 0.2) " · ETA ~%.0fs".format(eta) else ""
+                        val elStr = "%.1f".format(el)
+                        val etaTxt = if (eta > 0.2) " · ETA ~${"%.0f".format(eta)}s" else ""
                         runOnUiThread {
                             if (liveRtf > 0) speedRtf.value = liveRtf
-                            status.value = "Transcribing $pct% · %.1fs$etaTxt".format(el)
-                            telTimeText.value = "$pct% · %.1fs$etaTxt".format(el)
+                            status.value = "Transcribing $pct% · ${elStr}s$etaTxt"
+                            telTimeText.value = "$pct% · ${elStr}s$etaTxt"
                         }
                     },
                     onWords = { newWs ->
@@ -1497,7 +1527,7 @@ class MainActivity : ComponentActivity() {
                 telTimeText.value = if (lastDecodeSec > 0.05) "Dec %.1fs · ASR %.1fs · Tot %.1fs".format(lastDecodeSec, asrSec, totalSec) else "Took %.1fs".format(asrSec)
                 status.value = "Done ($chosenLang) · %.1f× RT · %.1fs took".format(rtf, totalSec)
                 progress.value = 0f; telVadState.value = "idle"; lastDecodeSec = 0.0
-            } catch (e: Throwable) { status.value = "Error: ${e.message}"; progress.value = 0f; telVadState.value = "idle" }
+            } catch (e: Throwable) { logDiagError("asr_pcm", "Transcription failed", e); status.value = "Error: ${e.message}"; progress.value = 0f; telVadState.value = "idle" }
             finally { isTranscribingFile = false }
         }
     }
@@ -1569,7 +1599,7 @@ class MainActivity : ComponentActivity() {
                 val list = AppUpdater.fetchReleases()
                 releases.clear(); releases.addAll(list)
                 toast(if (list.isEmpty()) "No releases found" else "Found ${list.size} version(s)!")
-            } catch (e: Exception) { updateError.value = e.message }
+            } catch (e: Exception) { logDiagError("updater", "Check updates failed", e); updateError.value = e.message }
             finally { checkingUpdates.value = false }
         }
     }
@@ -1585,6 +1615,7 @@ class MainActivity : ComponentActivity() {
                 toast("Opening installer for ${release.tag}…")
                 AppUpdater.installApk(this@MainActivity, apkFile)
             } catch (e: Exception) {
+                logDiagError("updater", "Download failed for ${release.tag}", e)
                 refreshCachedApks(); updateError.value = "Download error: ${e.message}"
             } finally { downloadingTag.value = null }
         }
@@ -1767,25 +1798,37 @@ class MainActivity : ComponentActivity() {
                 prefs.saveProfiles(profiles)
             }
             toast("All settings restored!")
-        } catch (e: Throwable) { toast("Restore error: ${e.message}") }
+        } catch (e: Throwable) { logDiagError("backup", "Restore settings failed", e); toast("Restore error: ${e.message}") }
     }
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
-            // Release optional in-memory PCM copy if audio is backed on disk (zero data loss!)
+        // NOTE: TRIM_MEMORY_UI_HIDDEN (20) is numerically > TRIM_MEMORY_RUNNING_CRITICAL (15)!
+        // Never treat UI_HIDDEN (switching apps / opening file picker) as critical memory pressure!
+        val isRealLow = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        val isRealCritical = level == android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        if (isRealLow) {
+            DiagnosticsLogger.warn("memory", "onTrimMemory level=$level (low)")
             if (lastDiskPcm != null || lastWavFile != null || lastMediaUri != null) {
                 lastPcm = null
             }
             while (undoStack.size > 10) undoStack.removeAt(0)
             while (redoStack.size > 10) redoStack.removeAt(0)
         }
-        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL &&
+        if (isRealCritical && ::engine.isInitialized &&
             !isRecording.value && !batchRunning.value && !isTranscribingFile
         ) {
-            engine.freeRam()
-            syncPackBadges()
+            lifecycleScope.launch(Dispatchers.IO) {
+                if (!isRecording.value && !batchRunning.value && !isTranscribingFile) {
+                    if (engine.tryFreeRamIfIdle()) {
+                        withContext(Dispatchers.Main) { syncPackBadges() }
+                    }
+                }
+            }
         }
     }
 
