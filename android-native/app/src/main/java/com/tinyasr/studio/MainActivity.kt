@@ -487,11 +487,19 @@ class MainActivity : ComponentActivity() {
                 onAddBatchFiles = { batchPicker.launch(arrayOf("audio/*", "video/*")) },
                 onStartBatch = { runBatchQueue() },
                 onSetBatchLang = { id, l -> batchEntries.find { it.id == id }?.langOverride = l; syncBatchUi() },
-                onRetryBatch = { id -> batchEntries.find { it.id == id }?.let { it.status = "queued"; it.error = null }; syncBatchUi() },
+                onRetryBatch = { id ->
+                    batchEntries.find { it.id == id }?.let {
+                        it.status = "queued"; it.progress = 0f; it.error = null
+                    }
+                    syncBatchUi()
+                    runBatchQueue(onlyId = id)
+                },
                 onOpenBatch = { id ->
                     batchEntries.find { it.id == id }?.let { e ->
                         words.clear(); words.addAll(e.words); transcriptText.value = e.text
-                        speedRtf.value = e.speedRtf; setupMediaPlayer(e.uri)
+                        speedRtf.value = e.speedRtf; hasMedia.value = true; hasWav.value = false
+                        status.value = "Batch: ${e.name}" + if (e.detectedLang.isNotBlank()) " (${e.detectedLang})" else ""
+                        setupMediaPlayer(e.uri)
                     }
                 },
                 onRemoveBatch = { id -> batchEntries.removeAll { it.id == id }; syncBatchUi() },
@@ -637,12 +645,16 @@ class MainActivity : ComponentActivity() {
         batchUi.addAll(batchEntries.map { BatchItemUi(it.id, it.name, it.status, it.progress, it.langOverride, it.detectedLang, it.speedRtf, it.text, it.error) })
     }
 
-    private fun runBatchQueue() {
+    private fun runBatchQueue(onlyId: Int? = null) {
         if (batchRunning.value) return
         batchRunning.value = true
         lifecycleScope.launch {
             for (e in batchEntries.toList()) {
-                if (e.status != "queued") continue
+                if (onlyId != null) {
+                    if (e.id != onlyId) continue
+                } else if (e.status != "queued") {
+                    continue
+                }
                 e.status = "running"; e.progress = 0f; e.error = null; syncBatchUi()
                 try {
                     val pcm = AudioHelper.decodeUriTo16kMono(this@MainActivity, e.uri)

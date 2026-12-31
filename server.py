@@ -52,8 +52,17 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
         super().end_headers()
+
+    def _web_versions(self) -> dict:
+        def mt(name: str) -> str:
+            p = WEB_DIR / name
+            return str(p.stat().st_mtime_ns) if p.is_file() else "0"
+        css_v, js_v, html_v = mt("styles.css"), mt("app.js"), mt("index.html")
+        return {"css": css_v, "js": js_v, "html": html_v, "all": f"{html_v}-{css_v}-{js_v}"}
 
     def log_message(self, format: str, *args) -> None:
         sys.stdout.write(f"[TinyASR] {self.address_string()} - {format % args}\n")
@@ -87,6 +96,10 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
+        if parsed.path == "/api/version":
+            self._send_json({"ok": True, **self._web_versions()})
+            return
+
         if parsed.path == "/api/info":
             models = []
             total_bytes = 0
@@ -131,6 +144,20 @@ class TinyASRHandler(SimpleHTTPRequestHandler):
         target = self._resolve_file(parsed.path)
         if target is None:
             self._send_json({"ok": False, "error": "Not found"}, status=404)
+            return
+
+        # Dynamically inject live mtime cache-busters into index.html so browser NEVER loads stale CSS/JS!
+        if target == (WEB_DIR / "index.html"):
+            vers = self._web_versions()
+            html = target.read_text(encoding="utf-8")
+            html = re.sub(r'href="styles\.css(\?[^"]*)?"', f'href="styles.css?v={vers["css"]}"', html)
+            html = re.sub(r'src="app\.js(\?[^"]*)?"', f'src="app.js?v={vers["js"]}"', html)
+            body = html.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
 
         file_size = target.stat().st_size

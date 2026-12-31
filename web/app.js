@@ -125,6 +125,17 @@ let batchItems = [];
 let batchRunning = false;
 let batchJobSeq = 0;
 const batchResolvers = {};
+const expandedBatchIds = new Set();
+let openedBatchId = null;
+
+function updateBatchReturnBanner() {
+  const b = $("batchReturnBanner");
+  if (!b) return;
+  const it = openedBatchId ? batchItems.find(x => x.id === openedBatchId) : null;
+  if (!it) { b.hidden = true; return; }
+  $("batchReturnName").textContent = `Viewing from Batch: ${it.file.name} (${it.lang || "?"})`;
+  b.hidden = false;
+}
 
 // -------------------- Persistence --------------------
 function loadSettings() {
@@ -1271,9 +1282,12 @@ function renderBatchList() {
         : it.status === "error"
           ? esc(it.error || "Error")
           : `${(it.file.size / 1e6).toFixed(2)} MB · waiting`;
-    return `<div class="batch-item">
-      <div class="batch-item-info">
-        <div class="batch-item-name">${esc(it.file.name)}</div>
+    const isDone = it.status === "done";
+    const isOpen = isDone && expandedBatchIds.has(it.id);
+    const previewTxt = isOpen ? (it.text || wordsToText(it.words || [])) : "";
+    return `<div class="batch-item ${isOpen ? "expanded" : ""}">
+      <div class="batch-item-info ${isDone ? "clickable" : ""}" ${isDone ? `onclick="window._toggleBatchPreview('${it.id}')" title="Click to ${isOpen ? "hide" : "view"} transcript"` : ""}>
+        <div class="batch-item-name">${isDone ? `<span class="batch-chev">${isOpen ? "▾" : "▸"}</span> ` : ""}${esc(it.file.name)}${isDone && !isOpen ? ` <span class="batch-tap-hint">· Click to view</span>` : ""}</div>
         <div class="batch-item-meta">${meta}</div>
         <div class="batch-prog-track"><div class="batch-prog-fill" style="width:${pct}%"></div></div>
       </div>
@@ -1286,52 +1300,79 @@ function renderBatchList() {
       </select>
       <span class="batch-badge ${it.status}">${it.status}</span>
       <div class="dock-group">
-        ${it.status === "done" ? `<button class="btn btn-sm" onclick="window._openBatchItem('${it.id}')">Open</button><button class="btn btn-sm" onclick="window._dlBatchTxt('${it.id}')">.TXT</button><button class="btn btn-sm" onclick="window._dlBatchSrt('${it.id}')">.SRT</button>` : ""}
-        ${it.status === "error" ? `<button class="btn btn-sm" onclick="window._retryBatchItem('${it.id}')">↻ Retry</button>` : ""}
+        ${isDone ? `<button class="btn btn-sm ${isOpen ? "active" : ""}" onclick="window._toggleBatchPreview('${it.id}')">${isOpen ? "Hide" : "View"}</button><button class="btn btn-sm" onclick="window._openBatchItem('${it.id}')">Open</button><button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${batchRunning ? "disabled" : ""} title="Re-transcribe this file with current language & Beam">↻ Re-run</button><button class="btn btn-sm" onclick="window._dlBatchTxt('${it.id}')">.TXT</button><button class="btn btn-sm" onclick="window._dlBatchSrt('${it.id}')">.SRT</button>` : ""}
+        ${it.status === "queued" ? `<button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${!ready || batchRunning ? "disabled" : ""} title="Run just this file">▶ Run</button>` : ""}
+        ${it.status === "error" ? `<button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${!ready || batchRunning ? "disabled" : ""}>↻ Retry</button>` : ""}
         ${!batchRunning ? `<button class="btn btn-sm btn-danger" onclick="window._removeBatchItem('${it.id}')">✕</button>` : ""}
       </div>
+      ${isOpen ? `<div class="batch-preview">
+        <div class="batch-preview-text">${previewTxt ? esc(previewTxt) : '<span style="color:var(--text-3);">(Empty transcript)</span>'}</div>
+        <div class="batch-preview-actions">
+          <button class="btn btn-sm" onclick="window._copyBatchTxt('${it.id}')">⧉ Copy</button>
+          <button class="btn btn-sm" onclick="window._openBatchItem('${it.id}')">Open in Studio</button>
+          <button class="btn btn-sm" onclick="window._rerunBatchItem('${it.id}')" ${batchRunning ? "disabled" : ""}>↻ Re-run</button>
+          <button class="btn btn-sm" onclick="window._toggleBatchPreview('${it.id}')">▴ Hide</button>
+        </div>
+      </div>` : ""}
     </div>`;
   }).join("");
 }
 
-async function runBatchQueue() {
+async function processSingleBatchItem(it) {
+  it.status = "running"; it.progress = 0; it.error = null;
+  renderBatchList();
+  try {
+    const pcm = await decodeAudioTo16k(it.file);
+    const ov = it.langOverride === "global" ? null : it.langOverride;
+    const { packKey, langCode } = await resolveLanguageForAudio(pcm, ov);
+    await ensurePack(packKey);
+    const done = await new Promise((resolve, reject) => {
+      batchResolvers[it.id] = {
+        words: [],
+        resolve: res => { it.words = batchResolvers[it.id].words; resolve(res); },
+        reject,
+        onProgress: (p, l) => { it.progress = p; it.lang = l; renderBatchList(); },
+      };
+      worker.postMessage({ type: "file", jobId: it.id, file: PACKS[packKey].file, lang: langCode, beam: Number(settings.beam), x: pcm }, [pcm.buffer]);
+    });
+    it.status = "done"; it.progress = 1; it.lang = done.lang; it.rtf = done.rtf; it.elapsedSec = done.elapsedSec; it.durationSec = done.durationSec; it.text = wordsToText(it.words);
+  } catch (err) {
+    it.status = "error"; it.error = err.message;
+  }
+  renderBatchList();
+  updateBatchReturnBanner();
+}
+
+async function runBatchQueue(onlyId = null) {
   if (batchRunning || !ready) return;
   batchRunning = true;
   renderBatchList();
   for (const it of batchItems) {
-    if (it.status !== "queued") continue;
-    it.status = "running"; it.progress = 0; it.error = null;
-    renderBatchList();
-    try {
-      const pcm = await decodeAudioTo16k(it.file);
-      const ov = it.langOverride === "global" ? null : it.langOverride;
-      const { packKey, langCode } = await resolveLanguageForAudio(pcm, ov);
-      await ensurePack(packKey);
-      const done = await new Promise((resolve, reject) => {
-        batchResolvers[it.id] = {
-          words: [],
-          resolve: res => { it.words = batchResolvers[it.id].words; resolve(res); },
-          reject,
-          onProgress: (p, l) => { it.progress = p; it.lang = l; renderBatchList(); },
-        };
-        worker.postMessage({ type: "file", jobId: it.id, file: PACKS[packKey].file, lang: langCode, beam: Number(settings.beam), x: pcm }, [pcm.buffer]);
-      });
-      it.status = "done"; it.progress = 1; it.lang = done.lang; it.rtf = done.rtf; it.elapsedSec = done.elapsedSec; it.durationSec = done.durationSec; it.text = wordsToText(it.words);
-    } catch (err) {
-      it.status = "error"; it.error = err.message;
+    if (onlyId !== null) {
+      if (it.id !== onlyId) continue;
+    } else if (it.status !== "queued") {
+      continue;
     }
-    renderBatchList();
+    await processSingleBatchItem(it);
   }
   batchRunning = false;
   renderBatchList();
-  toast("Batch queue finished!");
+  toast(onlyId !== null ? "File re-run completed!" : "Batch queue finished!");
 }
 
 window._setBatchLang = (id, v) => { const it = batchItems.find(x => x.id === id); if (it) it.langOverride = v; };
-window._retryBatchItem = id => { const it = batchItems.find(x => x.id === id); if (it) { it.status = "queued"; it.progress = 0; it.error = null; renderBatchList(); } };
+window._retryBatchItem = id => { window._rerunBatchItem(id); };
+window._rerunBatchItem = id => {
+  if (batchRunning || !ready) { toast("Wait for current job to finish"); return; }
+  const it = batchItems.find(x => x.id === id); if (!it) return;
+  it.status = "queued"; it.progress = 0; it.error = null;
+  renderBatchList();
+  runBatchQueue(id);
+};
 window._openBatchItem = id => {
   const it = batchItems.find(x => x.id === id); if (!it) return;
   clearTranscript(false);
+  openedBatchId = it.id;
   lastFileObj = it.file;
   paras = [it.words.slice()];
   const url = URL.createObjectURL(it.file);
@@ -1340,11 +1381,23 @@ window._openBatchItem = id => {
   loadMediaIntoPlayer(url, isVideo, 0);
   lastLangUsed = it.lang; lastSpeedRtf = it.rtf ? 1 / it.rtf : null; lastDurationSec = it.durationSec;
   $("metricSpeed").textContent = lastSpeedRtf ? `${lastSpeedRtf.toFixed(1)}× RT` : "—";
+  updateBatchReturnBanner();
   renderTranscript(); switchView("studio");
 };
 window._dlBatchTxt = id => { const it = batchItems.find(x => x.id === id); if (it) downloadBlob(new Blob([it.text], { type: "text/plain;charset=utf-8" }), baseName(it.file.name) + ".txt"); };
 window._dlBatchSrt = id => { const it = batchItems.find(x => x.id === id); if (it) downloadBlob(new Blob([wordsToSrt(it.words)], { type: "text/plain;charset=utf-8" }), baseName(it.file.name) + ".srt"); };
-window._removeBatchItem = id => { batchItems = batchItems.filter(x => x.id !== id); renderBatchList(); };
+window._toggleBatchPreview = id => {
+  if (expandedBatchIds.has(id)) expandedBatchIds.delete(id);
+  else expandedBatchIds.add(id);
+  renderBatchList();
+};
+window._copyBatchTxt = async id => {
+  const it = batchItems.find(x => x.id === id); if (!it) return;
+  const txt = it.text || wordsToText(it.words || []);
+  try { await navigator.clipboard.writeText(txt); toast("Transcript copied!"); }
+  catch { toast("Copy failed"); }
+};
+window._removeBatchItem = id => { if (openedBatchId === id) { openedBatchId = null; updateBatchReturnBanner(); } expandedBatchIds.delete(id); batchItems = batchItems.filter(x => x.id !== id); renderBatchList(); };
 
 async function exportBatchZip() {
   const doneItems = batchItems.filter(it => it.status === "done");
@@ -1714,6 +1767,7 @@ function removeLoadedMedia() {
 
 function clearTranscript(showToastMsg = true) {
   if (recording?.rec) recording.rec.cleared = true;
+  openedBatchId = null; updateBatchReturnBanner();
   paraSrc.forEach(u => { if (u && u.startsWith("blob:") && u !== $("player").src) URL.revokeObjectURL(u); });
   paras = [[]]; paraSrc = [null]; openW = []; tail = []; editedText = null; editUndo = []; editRedo = [];
   lastSpeedRtf = null; $("metricSpeed").textContent = "—"; $("lidBars").hidden = true;
@@ -1999,10 +2053,12 @@ function bindEvents() {
 
   // Batch Controls
   $("batchFileInput").addEventListener("change", () => { if ($("batchFileInput").files.length) addBatchFiles([...$("batchFileInput").files]); $("batchFileInput").value = ""; });
-  $("btnBatchStart").addEventListener("click", runBatchQueue);
+  $("btnBatchStart").addEventListener("click", () => runBatchQueue(null));
+  $("btnBackToBatch")?.addEventListener("click", () => switchView("batch"));
+  $("btnDismissBatchReturn")?.addEventListener("click", () => { openedBatchId = null; updateBatchReturnBanner(); });
   $("btnBatchMerge").addEventListener("click", mergeBatchAll);
   $("btnBatchZip").addEventListener("click", exportBatchZip);
-  $("btnBatchClear").addEventListener("click", () => { batchItems = []; renderBatchList(); });
+  $("btnBatchClear").addEventListener("click", () => { batchItems = []; expandedBatchIds.clear(); openedBatchId = null; updateBatchReturnBanner(); renderBatchList(); });
   $("btnBatchExportAll").addEventListener("click", () => {
     const out = batchItems.filter(it => it.status === "done").map(it => ({ file: it.file.name, lang: it.lang, durationSec: it.durationSec, speedRTF: it.rtf ? 1 / it.rtf : null, text: it.text, words: it.words }));
     downloadBlob(new Blob([JSON.stringify(out, null, 2)], { type: "application/json;charset=utf-8" }), timestampName("batch.json"));
@@ -2206,6 +2262,40 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("resize", () => { resizeWaveCanvas(); drawWaveMeshFrame(waveTime); });
 
+// -------------------- Live Anti-Cache Auto-Updater (No Manual Refresh Needed!) --------------------
+let _liveVer = null;
+function startLiveWatcher() {
+  async function check() {
+    if (document.hidden) return;
+    try {
+      const r = await fetch("/api/version?t=" + Date.now(), { cache: "no-store" });
+      if (!r.ok) return;
+      const v = await r.json();
+      if (!_liveVer) { _liveVer = v; return; }
+      // CSS-only update: hot-swap stylesheet immediately without losing transcripts or batch!
+      if (v.css !== _liveVer.css) {
+        const link = document.querySelector('link[rel="stylesheet"][href*="styles.css"]');
+        if (link) link.href = `styles.css?v=${v.css}`;
+        _liveVer.css = v.css;
+        toast("Style updated live ✨");
+      }
+      // JS/HTML update: auto-reload cleanly when idle (never interrupts recording or batch!)
+      if (v.js !== _liveVer.js || v.html !== _liveVer.html) {
+        const busy = (typeof recording !== "undefined" && recording)
+          || (typeof batchRunning !== "undefined" && batchRunning)
+          || (typeof transcribing !== "undefined" && transcribing);
+        if (!busy) {
+          toast("New update detected — updating…");
+          _liveVer = v;
+          setTimeout(() => location.reload(), 450);
+        }
+      }
+    } catch {}
+  }
+  check();
+  setInterval(check, 3000);
+}
+
 // -------------------- Startup --------------------
 async function init() {
   syncSettingsUI();
@@ -2215,8 +2305,9 @@ async function init() {
   renderBatchList();
   refreshMicDevices();
   checkDraftOnBoot();
+  startLiveWatcher();
   try {
-    const r = await fetch("/api/info");
+    const r = await fetch("/api/info", { cache: "no-store" });
     if (r.ok) {
       serverInfo = await r.json();
       $("ffmpegHint").textContent = serverInfo.ffmpeg ? "FFmpeg detected — .opus/.ogg/.mkv/.flac + Burn MP4" : "FFmpeg not installed (browser decoding only)";
