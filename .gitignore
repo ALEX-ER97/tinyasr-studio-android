@@ -1,0 +1,19 @@
+# Local runtime / cache
+.server.pid
+__pycache__/
+*.pyc
+*.log
+
+# Large binary models (GitHub Actions downloads HI & EN packs directly during APK build)
+models/*.gz
+android-native/app/src/main/assets/models/*.gz
+
+# Android build outputs & prebuilt static libs
+android-native/.gradle/
+android-native/build/
+android-native/app/build/
+android-native/app/src/main/cpp/prebuilt/
+android-native/app/src/main/cpp/include/
+android-native/local.properties
+*.apk
+*.aab

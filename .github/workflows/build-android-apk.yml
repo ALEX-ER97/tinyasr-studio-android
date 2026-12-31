@@ -1,0 +1,112 @@
+name: Build & Release TinyASR Studio Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Release version tag (leave empty for auto v1.0.<run_number>)"
+        required: false
+        type: string
+  push:
+    branches: [ main, master ]
+    paths:
+      - "android-native/**"
+      - ".github/workflows/build-android-apk.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Compute Version
+        id: ver
+        run: |
+          if [ -n "${{ github.event.inputs.version_name }}" ]; then
+            VNAME="${{ github.event.inputs.version_name }}"
+          else
+            VNAME="1.0.${{ github.run_number }}"
+          fi
+          VNAME="${VNAME#v}"
+          echo "name=$VNAME" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VNAME" >> "$GITHUB_OUTPUT"
+          echo "code=${{ github.run_number }}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install NDK 27 & CMake
+        run: |
+          sdkmanager "ndk;27.2.12479018" "cmake;3.22.1" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Set up Rust (stable, edition 2024) + arm64-v8a
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+
+      - name: Build official TinyASR C-API static library (arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          git clone --depth 1 https://github.com/dkaraush/tinyasr.git /tmp/tinyasr
+          cd /tmp/tinyasr
+          cargo ndk -t arm64-v8a --platform 26 build --release --features c-api
+          mkdir -p "$GITHUB_WORKSPACE/android-native/app/src/main/cpp/prebuilt/arm64-v8a"
+          mkdir -p "$GITHUB_WORKSPACE/android-native/app/src/main/cpp/include"
+          cp target/aarch64-linux-android/release/libtinyasr.a "$GITHUB_WORKSPACE/android-native/app/src/main/cpp/prebuilt/arm64-v8a/"
+          cp include/tinyasr.h include/tinylid.h "$GITHUB_WORKSPACE/android-native/app/src/main/cpp/include/"
+
+      - name: Bundle Hindi & English model packs ONLY into APK assets
+        run: |
+          ASSETS="$GITHUB_WORKSPACE/android-native/app/src/main/assets/models"
+          mkdir -p "$ASSETS"
+          BASE="https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models"
+          for f in hi-mr-ur.tzf.gz en-ru-uk.tzf.gz silero_vad.onnx.gz tinylid.bin.gz tinypar.tpar.gz; do
+            echo "Downloading $f ..."
+            curl -sSL --fail "$BASE/$f" -o "$ASSETS/$f"
+          done
+          ls -lh "$ASSETS"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.10.2"
+
+      - name: Build Versioned APK
+        working-directory: android-native
+        run: |
+          gradle assembleDebug -PversionCode=${{ steps.ver.outputs.code }} -PversionName=${{ steps.ver.outputs.name }} --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk "TinyASR-Studio-${{ steps.ver.outputs.tag }}.apk"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TinyASR-Studio-${{ steps.ver.outputs.tag }}-arm64-apk
+          path: android-native/TinyASR-Studio-${{ steps.ver.outputs.tag }}.apk
+
+      - name: Publish GitHub Release (powers in-app Latest & All Older Versions updater!)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "TinyASR Studio ${{ steps.ver.outputs.tag }}"
+          generate_release_notes: true
+          body: |
+            On-device Hindi (`hi`, `hi-Deva`) & English (`en`) TinyASR Studio APK (arm64-v8a).
+            - Liquid Glassmorphism UI (Dark Black & Light White modes)
+            - Offline Zipformer INT4 + Silero VAD + tinylid + tinypar
+            - In-app Updater: Latest + All Older Versions download & install
+            - Exports: .TXT, .SRT, .VTT, .LRC, .MD, .JSON
+          files: android-native/TinyASR-Studio-${{ steps.ver.outputs.tag }}.apk

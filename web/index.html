@@ -1,0 +1,970 @@
+<!doctype html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>TinyASR Studio — हिन्दी &amp; English (On-Device)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-theme="emerald" data-mode="dark">
+  <!-- Glowing Silk Wireframe Wave Mesh Backdrop -->
+  <div class="liquid-bg" aria-hidden="true">
+    <div class="aurora-glow glow-1"></div>
+    <div class="aurora-glow glow-2"></div>
+    <div class="aurora-glow glow-3"></div>
+    <canvas id="waveCanvas"></canvas>
+  </div>
+  <div class="noise-layer" aria-hidden="true"></div>
+
+  <!-- Drag & Drop Overlay -->
+  <div class="drop-overlay" id="dropOverlay">
+    <div class="drop-card glass">
+      <div class="empty-icon" style="width:68px;height:68px;">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="32" height="32"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+      </div>
+      <div style="font-size:20px;font-weight:700;">Drop Audio / Video File Here</div>
+      <div style="color:var(--text-2);font-size:13.5px;">MP3, WAV, M4A, OGG, OPUS, FLAC, MP4, WEBM, MKV — 100% On-Device</div>
+    </div>
+  </div>
+
+  <!-- Live Caption / Teleprompter Fullscreen Overlay -->
+  <div class="teleprompter-overlay" id="teleprompterOverlay" hidden>
+    <div class="tp-bar glass">
+      <div class="dock-group">
+        <span class="tp-badge" id="tpStatus">LIVE CAPTION</span>
+        <label class="tp-ctrl">Size <input type="range" id="tpFontSize" min="24" max="78" value="44" /></label>
+        <button class="btn btn-sm" id="tpToggleObs" title="Toggle chroma/transparent background for OBS">OBS Mode</button>
+      </div>
+      <div class="dock-group">
+        <button class="btn btn-sm btn-danger" id="btnCloseTp">✕ Exit (Esc)</button>
+      </div>
+    </div>
+    <div class="tp-text-area" id="tpText">Waiting for speech… / बोलना शुरू करें…</div>
+  </div>
+
+  <div class="app-shell">
+    <!-- Top Liquid Glass Bar -->
+    <header class="topbar glass">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/>
+            <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
+            <line x1="12" y1="19" x2="12" y2="22"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">TinyASR Studio</div>
+          <div class="brand-sub">
+            <span>हिन्दी • English</span>
+            <span>·</span>
+            <span id="runtimeBadge">WASM Initializing…</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode Switcher -->
+      <nav class="segmented" aria-label="Workspace Mode">
+        <button class="seg-btn active" data-view="studio" id="tabStudio">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+          Studio
+        </button>
+        <button class="seg-btn" data-view="batch" id="tabBatch">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><rect x="3" y="4" width="18" height="4" rx="1"/><rect x="3" y="10" width="18" height="4" rx="1"/><rect x="3" y="16" width="18" height="4" rx="1"/></svg>
+          Batch <span id="batchCountBadge" style="opacity:.85;"></span>
+        </button>
+      </nav>
+
+      <!-- Top Right Quick Actions -->
+      <div class="topbar-right">
+        <div class="status-pill" id="enginePill" title="Click to inspect Threading Diagnostics" style="cursor:pointer;">
+          <span class="pulse-dot"></span>
+          <span id="enginePillText">Starting</span>
+        </div>
+        <button class="btn btn-icon" id="btnTeleprompter" title="Live Caption / Teleprompter Mode (F)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 13h4m2 0h4M7 17h10"/></svg>
+        </button>
+        <button class="btn btn-icon" id="btnStats" title="Transcript Insights & Stats">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 16v-5m5 5V8m5 8v-3"/></svg>
+        </button>
+        <button class="btn btn-icon" id="btnHistory" title="History / Save Snapshots">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>
+        </button>
+        <button class="btn btn-icon" id="btnThemeMode" title="Toggle Dark (Black) / Light (White)">
+          <svg id="iconTheme" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41"/></svg>
+        </button>
+        <button class="btn btn-icon" id="btnShortcuts" title="Keyboard Shortcuts (?)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M8 13h8"/></svg>
+        </button>
+        <button class="btn btn-sm" id="btnSettings" title="All Settings & Options (Ctrl+,)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          Settings
+        </button>
+      </div>
+    </header>
+
+    <!-- Primary Control Dock -->
+    <section class="control-dock glass">
+      <div class="dock-row">
+        <!-- Language Mode + Quick Fast/Accurate Pill -->
+        <div class="dock-group">
+          <div class="segmented" id="langSegmented" aria-label="Language Mode">
+            <button class="seg-btn active" data-lang="auto" title="Auto-detect Hindi or English using tinylid">Auto (HI/EN)</button>
+            <button class="seg-btn" data-lang="hi" title="Hindi with inline English words & period punctuation">हिन्दी + EN</button>
+            <button class="seg-btn" data-lang="hi-Deva" title="Pure Devanagari Hindi with । purna viram">शुद्ध देवनागरी</button>
+            <button class="seg-btn" data-lang="en" title="English transcription">English</button>
+          </div>
+          <button class="btn btn-sm" id="btnBeamQuick" title="Quick switch: Beam 1 (Fast) vs Beam 4 (Best Accuracy)">⚡ B4 Best</button>
+        </div>
+
+        <!-- Primary Action Buttons -->
+        <div class="dock-group">
+          <button class="btn btn-record" id="btnRecord" disabled>
+            <svg id="recIcon" viewBox="0 0 24 24" fill="currentColor" width="14" height="14"><circle cx="12" cy="12" r="7"/></svg>
+            <span id="recLabel">Record</span>
+          </button>
+          <button class="btn btn-sm" id="btnPause" disabled hidden>
+            <svg viewBox="0 0 24 24" fill="currentColor" width="13" height="13"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg>
+            <span id="pauseLabel">Pause</span>
+          </button>
+          <label class="btn btn-sm file-input-wrap" id="btnUploadLabel" title="Upload Audio or Video File">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+            Upload
+            <input type="file" id="fileInput" accept="audio/*,video/*,.opus,.ogg,.mkv,.flac,.amr,.wma" disabled />
+          </label>
+          <button class="btn btn-sm" id="btnRerun" disabled title="Re-transcribe last audio with current Language/Beam (Ctrl+Enter)">↻ Re-run</button>
+          <button class="btn btn-sm" id="btnSaveWav" hidden title="Save last live recording as 16 kHz WAV">WAV</button>
+          <button class="btn btn-sm btn-danger" id="btnClear" disabled title="Clear current transcript">Clear</button>
+        </div>
+      </div>
+
+      <!-- Download / Transcription Progress Banner -->
+      <div class="progress-banner" id="progressBanner" hidden>
+        <span id="progressLabel">Loading model…</span>
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+        <span id="progressPct" style="font-family:var(--font-mono);font-size:12px;">0%</span>
+      </div>
+
+      <!-- Draft Restore Banner -->
+      <div class="draft-banner" id="draftBanner" hidden>
+        <span>💾 Unsaved draft found from previous session.</span>
+        <div class="dock-group">
+          <button class="btn btn-sm btn-primary" id="btnRestoreDraft">Restore</button>
+          <button class="btn btn-sm" id="btnDismissDraft">Dismiss</button>
+        </div>
+      </div>
+
+      <!-- Status & Live Language Detection Bar -->
+      <div class="info-strip">
+        <div class="status-msg" id="statusMsg">Initializing TinyASR WebAssembly engine…</div>
+        <div class="lid-bars" id="lidBars" hidden></div>
+      </div>
+    </section>
+
+    <!-- STUDIO VIEW -->
+    <main class="view-panel active" id="viewStudio">
+      <!-- Clickable Waveform Timeline + Metrics -->
+      <div class="telemetry-grid">
+        <div class="viz-card glass" title="Click anywhere on waveform to seek playback">
+          <canvas id="visualizer" width="760" height="44"></canvas>
+          <div class="viz-meta">
+            <div class="timer" id="recTimer">00:00.0</div>
+            <div class="dbfs" id="dbMeter">-- dBFS</div>
+          </div>
+        </div>
+        <div class="metrics-card glass" id="metricsCardClick" title="Click for full Transcript Insights">
+          <div class="metric">
+            <span class="metric-label">Speed</span>
+            <span class="metric-val" id="metricSpeed">—</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Words</span>
+            <span class="metric-val" id="metricWords">0</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">EOU / VAD</span>
+            <span class="metric-val" id="metricEou">Idle</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Packs</span>
+            <span class="metric-val" id="metricPacks">HI/EN</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Transcript Stage -->
+      <section class="stage-card glass">
+        <div class="stage-toolbar">
+          <div class="dock-group">
+            <div class="segmented" aria-label="Transcript View">
+              <button class="seg-btn active" data-tview="paragraph" id="tvPara">Paragraph</button>
+              <button class="seg-btn" data-tview="segments" id="tvSeg">Segments</button>
+              <button class="seg-btn" data-tview="edit" id="tvEdit">Edit</button>
+            </div>
+            <button class="btn btn-sm" id="btnToggleTimestamps" title="Toggle inline segment timestamps">Times</button>
+            <button class="btn btn-sm" id="btnNewPara" title="Start a new paragraph">¶ Para</button>
+            <button class="btn btn-sm" id="btnHinglish" title="Toggle Devanagari ↔ Roman Hinglish view">अ ↔ A</button>
+            <button class="btn btn-sm" id="btnCleanMenu" title="Smart Cleanup (Remove Fillers / Fix Punctuation / । ↔ .)">✨ Clean</button>
+            <button class="btn btn-sm" id="btnUndo" title="Undo (Ctrl+Z)" hidden>↶</button>
+            <button class="btn btn-sm" id="btnRedo" title="Redo (Ctrl+Y)" hidden>↷</button>
+          </div>
+
+          <div class="dock-group">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+              <input type="text" id="searchInput" placeholder="Search (Ctrl+K)…" />
+              <span class="search-count" id="searchCount"></span>
+              <button class="mini-icon" id="btnSearchPrev" title="Previous match">↑</button>
+              <button class="mini-icon" id="btnSearchNext" title="Next match">↓</button>
+              <button class="mini-icon" id="btnToggleReplace" title="Find & Replace">⇄</button>
+            </div>
+            <button class="btn btn-sm" id="btnFontDec" title="Smaller text">A−</button>
+            <button class="btn btn-sm" id="btnFontInc" title="Larger text">A+</button>
+          </div>
+        </div>
+
+        <!-- Collapsible Find & Replace Bar -->
+        <div class="inline-popover" id="replaceBar" hidden>
+          <input class="glass-input" id="replaceInput" placeholder="Replace with…" style="max-width:220px;" />
+          <button class="btn btn-sm" id="btnReplaceOne">Replace Next</button>
+          <button class="btn btn-sm btn-primary" id="btnReplaceAll">Replace All</button>
+          <button class="btn btn-sm" id="btnCloseReplace">✕</button>
+        </div>
+
+        <!-- Collapsible Smart Cleanup Toolbar -->
+        <div class="inline-popover" id="cleanupBar" hidden>
+          <span style="font-size:11.5px;font-weight:700;color:var(--c-amber);">Smart Cleanup:</span>
+          <button class="btn btn-sm" id="btnRmFillers">Remove Fillers (um/uh/मतलब)</button>
+          <button class="btn btn-sm" id="btnFixPunct">Fix Spacing &amp; Capitalize</button>
+          <button class="btn btn-sm" id="btnSwapDanda">। ↔ . Swap</button>
+          <button class="btn btn-sm" id="btnCloseCleanup">✕</button>
+        </div>
+
+        <!-- Custom Liquid Glass Audio / Video Player -->
+        <div class="player-wrap" id="playerWrap">
+          <video id="player" playsinline></video>
+          <div class="glass-player" id="glassPlayer">
+            <button class="btn btn-icon btn-sm gp-play" id="gpPlay" title="Play / Pause (K)">▶</button>
+            <button class="btn btn-sm" id="gpBack" title="Back 5s (J)">−5s</button>
+            <button class="btn btn-sm" id="gpFwd" title="Forward 5s (L)">+5s</button>
+            <span class="gp-time" id="gpTime">00:00 / 00:00</span>
+            <input type="range" class="gp-seek" id="gpSeek" min="0" max="1000" value="0" />
+            <select class="glass-select gp-speed" id="gpSpeed" title="Playback Speed">
+              <option value="0.5">0.5×</option>
+              <option value="0.75">0.75×</option>
+              <option value="1" selected>1×</option>
+              <option value="1.25">1.25×</option>
+              <option value="1.5">1.5×</option>
+              <option value="2">2×</option>
+            </select>
+            <button class="btn btn-sm" id="gpLoop" title="Loop playback">↻</button>
+            <button class="btn btn-sm" id="gpToggleVideo" hidden title="Show / Hide video preview">Hide Video</button>
+            <button class="btn btn-icon btn-sm" id="gpMute" title="Mute / Unmute">🔊</button>
+            <input type="range" class="gp-vol" id="gpVol" min="0" max="1" step="0.05" value="1" title="Volume" />
+            <button class="btn btn-sm btn-danger" id="gpRemove" title="Remove uploaded video / audio">✕ Remove</button>
+          </div>
+        </div>
+
+        <!-- Transcript Body -->
+        <div class="transcript-box" id="transcriptBox">
+          <div class="transcript-empty" id="emptyState">
+            <div class="empty-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="26" height="26"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg>
+            </div>
+            <div style="font-size:15px;font-weight:600;">Transcript यहाँ दिखेगा / Appears here</div>
+            <div>Click <strong>Record</strong> (or press <kbd>Space</kbd>), or drop any audio/video file anywhere on the screen.</div>
+          </div>
+        </div>
+
+        <!-- Export & Action Footer -->
+        <div class="export-bar">
+          <div class="dock-group">
+            <div class="copy-split">
+              <button class="btn btn-sm btn-primary" id="btnCopy" disabled>Copy Text</button>
+              <select class="glass-select copy-mode" id="copyMode" title="Copy format">
+                <option value="plain">Plain</option>
+                <option value="timed">Timed</option>
+                <option value="md">Markdown</option>
+              </select>
+            </div>
+            <button class="btn btn-sm" id="btnSaveHistory" disabled>★ Save</button>
+            <button class="btn btn-sm" id="btnBurnVideo" hidden title="Burn subtitles directly into MP4 video using local FFmpeg">🎬 Burn MP4</button>
+          </div>
+          <div class="dock-group">
+            <span style="font-size:11.5px;">Export:</span>
+            <button class="btn btn-sm" id="btnExpTxt" disabled>.TXT</button>
+            <button class="btn btn-sm" id="btnExpSrt" disabled>.SRT</button>
+            <button class="btn btn-sm" id="btnExpVtt" disabled>.VTT</button>
+            <button class="btn btn-sm" id="btnExpLrc" disabled>.LRC</button>
+            <button class="btn btn-sm" id="btnExpMd" disabled>.MD</button>
+            <button class="btn btn-sm" id="btnExpJson" disabled>.JSON</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- BATCH QUEUE VIEW -->
+    <section class="view-panel" id="viewBatch">
+      <div class="stage-card glass">
+        <div class="stage-toolbar">
+          <div>
+            <div style="font-size:16px;font-weight:800;color:var(--c-cyan);">Batch File Transcription Queue</div>
+            <div style="font-size:12px;color:var(--text-2);">Per-file language override, progress bars, Retry, ZIP export &amp; Merge All</div>
+          </div>
+          <div class="dock-group">
+            <button class="btn btn-sm btn-primary" id="btnBatchStart" disabled>▶ Start Queue</button>
+            <button class="btn btn-sm" id="btnBatchMerge" disabled>Merge All</button>
+            <button class="btn btn-sm" id="btnBatchZip" disabled>Export .ZIP</button>
+            <button class="btn btn-sm" id="btnBatchExportAll" disabled>.JSON</button>
+            <button class="btn btn-sm btn-danger" id="btnBatchClear" disabled>Clear</button>
+          </div>
+        </div>
+
+        <label class="batch-drop" id="batchDropLabel">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="26" height="26" style="color:var(--c-cyan);"><path d="M12 16V4m0 0-4 4m4-4 4 4"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <div style="font-weight:700;">Click to add multiple files or drop them here</div>
+          <div style="font-size:12px;color:var(--text-3);">Choose language individually per file or use global mode</div>
+          <input type="file" id="batchFileInput" multiple accept="audio/*,video/*,.opus,.ogg,.mkv,.flac,.amr,.wma" style="display:none;" />
+        </label>
+
+        <div class="batch-list" id="batchList"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Settings Slide-over Drawer -->
+  <div class="drawer-backdrop" id="settingsBackdrop"></div>
+  <aside class="drawer glass" id="settingsDrawer" aria-label="Settings">
+    <div class="drawer-head">
+      <h2>⚙ Settings &amp; Engine Diagnostics</h2>
+      <button class="btn btn-icon btn-sm" id="btnCloseSettings" aria-label="Close">✕</button>
+    </div>
+    <div class="drawer-body">
+      <!-- Threading Diagnostics (1T -> 4T+) -->
+      <div class="setting-section">
+        <h3>Threading &amp; Engine Diagnostics</h3>
+        <div class="diag-grid" id="diagBox">
+          <div class="diag-row"><span>crossOriginIsolated</span><strong id="diagCoi">—</strong></div>
+          <div class="diag-row"><span>SharedArrayBuffer</span><strong id="diagSab">—</strong></div>
+          <div class="diag-row"><span>CPU Cores Detected</span><strong id="diagCores">—</strong></div>
+          <div class="diag-row"><span>Active Threads</span><strong id="diagThreads">—</strong></div>
+          <div class="diag-row"><span>Relaxed SIMD</span><strong id="diagSimd">—</strong></div>
+          <div class="diag-row"><span>Fallback / Note</span><strong id="diagNote" style="font-size:10.5px;">None</strong></div>
+        </div>
+        <div class="dock-group">
+          <button class="btn btn-sm btn-primary" id="btnRetryMt">↻ Retry Multi-Thread</button>
+        </div>
+      </div>
+
+      <!-- Engine & Performance -->
+      <div class="setting-section">
+        <h3>Engine &amp; Decoding</h3>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span>Beam Width (Accuracy vs Speed)</span>
+            <small>1 = Greedy fastest, 4 = Best default</small>
+          </div>
+          <select class="glass-select" id="setBeam" style="width:140px;">
+            <option value="1">1 — Greedy (Fast)</option>
+            <option value="2">2 — Balanced</option>
+            <option value="4" selected>4 — Beam (Best)</option>
+            <option value="8">8 — Max Beam</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label">
+            <span>CPU Threads (WASM)</span>
+            <small id="coiHint">Checking cross-origin isolation…</small>
+          </div>
+          <div class="slider-wrap">
+            <input type="range" id="setThreads" min="1" max="8" step="1" value="4" />
+            <span class="slider-val" id="valThreads">4</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Low-CPU Live Mode</span><small>Lower background load during live mic</small></div>
+          <label class="toggle"><input type="checkbox" id="setLowCpu" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Prefer Relaxed SIMD</span><small>Faster WASM kernels when supported</small></div>
+          <label class="toggle"><input type="checkbox" id="setRelaxed" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Paragraph Splitting (tinypar)</span><small>Auto line &amp; paragraph breaks on long text</small></div>
+          <label class="toggle"><input type="checkbox" id="setTinypar" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>FFmpeg Fallback Decoding</span><small id="ffmpegHint">Auto-convert .opus/.ogg/.mkv/.flac locally</small></div>
+          <label class="toggle"><input type="checkbox" id="setFfmpeg" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Auto-preload HI &amp; EN on Start</span><small>Instant switching with zero wait</small></div>
+          <label class="toggle"><input type="checkbox" id="setPreload" /><span class="toggle-track"></span></label>
+        </div>
+      </div>
+
+      <!-- Subtitle & Burn-in Video Settings -->
+      <div class="setting-section">
+        <h3>Subtitles (SRT / VTT / Burn-in MP4)</h3>
+        <div class="setting-row">
+          <div class="setting-label"><span>SRT Max Chars / Cue</span><small>YouTube standard: 42 chars</small></div>
+          <div class="slider-wrap">
+            <input type="range" id="setSrtChars" min="24" max="88" step="2" value="42" />
+            <span class="slider-val" id="valSrtChars">42</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>SRT Max Duration (s)</span><small>Split long cues cleanly</small></div>
+          <div class="slider-wrap">
+            <input type="range" id="setSrtDur" min="2" max="10" step="0.5" value="5" />
+            <span class="slider-val" id="valSrtDur">5.0s</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Burn-in Font Size</span><small>Subtitle size on exported MP4</small></div>
+          <div class="slider-wrap">
+            <input type="range" id="setBurnSize" min="14" max="42" step="1" value="22" />
+            <span class="slider-val" id="valBurnSize">22</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Burn-in Bottom Margin</span><small>Distance from bottom edge (px)</small></div>
+          <div class="slider-wrap">
+            <input type="range" id="setBurnMargin" min="12" max="100" step="4" value="28" />
+            <span class="slider-val" id="valBurnMargin">28px</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Context Biasing + Saved Profiles -->
+      <div class="setting-section">
+        <h3>Context Biasing &amp; Saved Profiles</h3>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <select class="glass-select" id="ctxProfileSelect"><option value="">— Select Saved Profile —</option></select>
+          <button class="btn btn-sm btn-danger" id="btnDelProfile" title="Delete selected profile">✕</button>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input class="glass-input" id="ctxProfileName" placeholder="Profile name (e.g. Tech Podcast)" />
+          <button class="btn btn-sm" id="btnSaveProfile">Save</button>
+        </div>
+        <input class="glass-input" id="ctxTitle" placeholder="Title / Speaker / Topic (Highest Priority)" />
+        <textarea class="glass-textarea" id="ctxDesc" placeholder="Technical keywords, names, brands…"></textarea>
+        <input class="glass-input" id="ctxCaption" placeholder="Media caption / context note" />
+        <div class="setting-row">
+          <div class="setting-label"><span>Bias Strength Score</span><small>0.0 = Auto default (1.5)</small></div>
+          <div class="slider-wrap">
+            <input type="range" id="ctxScore" min="0" max="4" step="0.1" value="1.5" />
+            <span class="slider-val" id="valCtxScore">1.5</span>
+          </div>
+        </div>
+        <div class="dock-group">
+          <button class="btn btn-sm btn-primary" id="btnApplyCtx">Apply Biasing</button>
+          <button class="btn btn-sm" id="btnClearCtx">Clear Biasing</button>
+        </div>
+      </div>
+
+      <!-- Microphone & Auto-LID -->
+      <div class="setting-section">
+        <h3>Microphone &amp; Auto Language (tinylid)</h3>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <select class="glass-select" id="setMicDevice"><option value="">Default Microphone</option></select>
+          <button class="btn btn-icon btn-sm" id="btnRefreshMics" title="Refresh Microphones">↻</button>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Silence Auto-Pause</span><small>Pause mic streaming after 3s silence</small></div>
+          <label class="toggle"><input type="checkbox" id="setSilencePause" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Auto-Save Draft</span><small>Save transcript locally against refresh</small></div>
+          <label class="toggle"><input type="checkbox" id="setAutoDraft" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Raw Audio Mode (Recommended)</span><small>Disable browser DSP for TinyASR</small></div>
+          <label class="toggle"><input type="checkbox" id="setRawMic" checked /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Echo Cancellation</span><small>When Raw Audio is OFF</small></div>
+          <label class="toggle"><input type="checkbox" id="setEcho" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Noise Suppression</span><small>When Raw Audio is OFF</small></div>
+          <label class="toggle"><input type="checkbox" id="setNoise" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Auto Gain Control</span><small>When Raw Audio is OFF</small></div>
+          <label class="toggle"><input type="checkbox" id="setAgc" /><span class="toggle-track"></span></label>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Hindi Script in Auto Mode</span><small>hi (inline EN) or hi-Deva (pure)</small></div>
+          <select class="glass-select" id="setAutoHiScript" style="width:140px;">
+            <option value="hi">hi (HI + EN)</option>
+            <option value="hi-Deva">hi-Deva (शुद्ध)</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Auto-LID Confidence</span><small>Minimum confidence to switch</small></div>
+          <div class="slider-wrap">
+            <input type="range" id="setLidMinP" min="40" max="95" step="5" value="65" />
+            <span class="slider-val" id="valLidMinP">65%</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Speech Gate Noise Floor</span><small>Lower = more sensitive</small></div>
+          <div class="slider-wrap">
+            <input type="range" id="setVadFloor" min="-65" max="-35" step="1" value="-55" />
+            <span class="slider-val" id="valVadFloor">-55 dB</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Auto-scroll Transcript</span><small>Follow newest words</small></div>
+          <label class="toggle"><input type="checkbox" id="setAutoScroll" checked /><span class="toggle-track"></span></label>
+        </div>
+      </div>
+
+      <!-- Liquid Glass Appearance -->
+      <div class="setting-section">
+        <h3>Liquid Glass Appearance</h3>
+        <div class="setting-row">
+          <div class="setting-label"><span>Theme Mode</span></div>
+          <div class="segmented">
+            <button class="seg-btn active" data-setmode="dark" id="modeDark">Dark (Black)</button>
+            <button class="seg-btn" data-setmode="light" id="modeLight">Light (White)</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Wave Mesh Color Preset</span></div>
+          <div class="swatch-row">
+            <button class="swatch swatch-emerald active" data-settheme="emerald" title="Emerald Neon Wave"></button>
+            <button class="swatch swatch-crystal" data-settheme="crystal" title="Crystal Blue Wave"></button>
+            <button class="swatch swatch-ocean" data-settheme="ocean" title="Deep Aqua Wave"></button>
+            <button class="swatch swatch-sunset" data-settheme="sunset" title="Sunset Violet Wave"></button>
+            <button class="swatch swatch-steel" data-settheme="steel" title="Silver Steel Wave"></button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Glass Blur Intensity</span></div>
+          <div class="slider-wrap">
+            <input type="range" id="setBlur" min="4" max="36" step="1" value="11" />
+            <span class="slider-val" id="valBlur">11px</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Glass Frost Opacity</span></div>
+          <div class="slider-wrap">
+            <input type="range" id="setOpacity" min="2" max="60" step="2" value="8" />
+            <span class="slider-val" id="valOpacity">8%</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Transcript Font Size</span></div>
+          <div class="slider-wrap">
+            <input type="range" id="setFontSize" min="14" max="28" step="1" value="18" />
+            <span class="slider-val" id="valFontSize">18px</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div class="setting-label"><span>Animated Wave Mesh</span><small>Smooth flowing silk contour lines</small></div>
+          <label class="toggle"><input type="checkbox" id="setOrbs" checked /><span class="toggle-track"></span></label>
+        </div>
+      </div>
+
+      <!-- Installed Model Packs -->
+      <div class="setting-section">
+        <h3>Local Model Packs (HI &amp; EN Only)</h3>
+        <div id="packsStatusList" style="display:flex;flex-direction:column;gap:8px;">
+          <div style="font-size:12px;color:var(--text-3);">Loading pack inventory…</div>
+        </div>
+        <div class="dock-group">
+          <button class="btn btn-sm btn-primary" id="btnLoadAllPacks">Preload HI + EN Now</button>
+          <button class="btn btn-sm" id="btnFreeRam" title="Unload model packs from RAM to free memory">Free RAM</button>
+          <button class="btn btn-sm" id="btnReloadEngine">Restart Engine</button>
+          <button class="btn btn-sm btn-danger" id="btnResetSettings">Reset Defaults</button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- History Drawer -->
+  <div class="drawer-backdrop" id="historyBackdrop"></div>
+  <aside class="drawer glass" id="historyDrawer" aria-label="Transcript History">
+    <div class="drawer-head">
+      <h2>◷ Saved Transcripts History</h2>
+      <button class="btn btn-icon btn-sm" id="btnCloseHistory" aria-label="Close">✕</button>
+    </div>
+    <div class="drawer-body">
+      <div class="dock-group" style="justify-content:space-between;">
+        <span style="font-size:12px;color:var(--text-2);" id="historyCount">0 saved items</span>
+        <button class="btn btn-sm btn-danger" id="btnClearHistory">Clear All</button>
+      </div>
+      <div id="historyList" style="display:flex;flex-direction:column;gap:10px;"></div>
+    </div>
+  </aside>
+
+  <!-- Stats / Insights Modal -->
+  <div class="modal-backdrop" id="statsModal">
+    <div class="modal-card glass" style="width:min(520px,100%);">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;font-size:16.5px;color:var(--c-cyan);">📊 Transcript Insights &amp; Stats</h2>
+        <button class="btn btn-icon btn-sm" id="btnCloseStats">✕</button>
+      </div>
+      <div id="statsBody" class="stats-grid"></div>
+    </div>
+  </div>
+
+  <!-- Keyboard Shortcuts Modal -->
+  <div class="modal-backdrop" id="shortcutsModal">
+    <div class="modal-card glass">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <h2 style="margin:0;font-size:16px;color:var(--c-violet);">Keyboard Shortcuts</h2>
+        <button class="btn btn-icon btn-sm" id="btnCloseShortcuts">✕</button>
+      </div>
+      <div class="shortcut-row"><span>Start / Stop Recording</span><kbd>Space</kbd></div>
+      <div class="shortcut-row"><span>Audio Back 5s / Play-Pause / Fwd 5s</span><kbd>J / K / L</kbd></div>
+      <div class="shortcut-row"><span>Re-run Transcription</span><kbd>Ctrl + Enter</kbd></div>
+      <div class="shortcut-row"><span>Focus Search</span><kbd>Ctrl + K</kbd></div>
+      <div class="shortcut-row"><span>Open Settings</span><kbd>Ctrl + ,</kbd></div>
+      <div class="shortcut-row"><span>Live Caption Teleprompter</span><kbd>F</kbd></div>
+      <div class="shortcut-row"><span>Download .TXT</span><kbd>Ctrl + S</kbd></div>
+      <div class="shortcut-row"><span>Copy Text</span><kbd>Ctrl + Shift + C</kbd></div>
+      <div class="shortcut-row"><span>Close Drawer / Modal</span><kbd>Esc</kbd></div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <!-- Inline Worker Scripts (reports exact mtError for Threading Diagnostics!) -->
+  <script id="threads-src" type="text/plain">
+let MEM, H = 0, ctl, runTask, mtError = null;
+const mem = () => new Uint8Array(MEM.buffer);
+function str(p) {
+  if (!p) return null;
+  const m = mem();
+  let e = p;
+  while (m[e]) e++;
+  return new TextDecoder().decode(m.slice(p, e));
+}
+const SPIN = 2000;
+function parallel_for(n, task, ctx) {
+  ctl[1] = n; ctl[4] = task; ctl[5] = ctx;
+  Atomics.store(ctl, 2, 0); Atomics.store(ctl, 3, 0);
+  Atomics.add(ctl, 0, 1); Atomics.notify(ctl, 0);
+  for (;;) {
+    const i = Atomics.add(ctl, 2, 1);
+    if (i >= n) break;
+    runTask(task, ctx, i);
+  }
+  for (let k = 0, done; (done = Atomics.load(ctl, 3)) < H; k++) {
+    if (k > SPIN) Atomics.wait(ctl, 3, done, 1);
+  }
+}
+async function instantiate(m, name) {
+  const now = () => performance.now() / 1000;
+  mtError = null;
+  if (!self.crossOriginIsolated) {
+    mtError = "crossOriginIsolated is false (missing COOP/COEP headers)";
+  } else if (typeof SharedArrayBuffer !== "function") {
+    mtError = "SharedArrayBuffer unavailable in this browser";
+  } else if (m.threads <= 1) {
+    mtError = "Thread count set to 1 in Settings";
+  } else if (!m.mt) {
+    mtError = "Multi-thread WASM binary not loaded";
+  } else {
+    const helpers = [];
+    let src, timeout;
+    try {
+      MEM = new WebAssembly.Memory({ initial: 512, maximum: 16384, shared: true });
+      ctl = new Int32Array(new SharedArrayBuffer(64));
+      const mod = new WebAssembly.Module(m.mt);
+      const ex = new WebAssembly.Instance(mod, { env: { memory: MEM, now, parallel_for } }).exports;
+      runTask = ex[name + "_web_task"];
+      if (!runTask) throw new Error("not a threaded build");
+      const STACK = 1 << 20, alloc = ex[name + "_alloc"];
+      src = URL.createObjectURL(new Blob([m.helper], { type: "text/javascript" }));
+      await new Promise((resolve, reject) => {
+        let up = 0;
+        timeout = setTimeout(() => reject(new Error("helper startup timed out")), 10000);
+        for (let k = 1; k < m.threads; k++) {
+          const w = new Worker(src);
+          helpers.push(w);
+          w.onerror = e => { e.preventDefault(); reject(new Error(e.message || "helper worker error")); };
+          w.onmessageerror = () => reject(new Error("helper messageerror"));
+          w.onmessage = () => { if (++up === m.threads - 1) resolve(); };
+          w.postMessage({ mod, name, memory: MEM, ctl, top: alloc(STACK) + STACK, tls: alloc(ex.__tls_size.value), spin: SPIN });
+        }
+      });
+      H = helpers.length;
+      for (const w of helpers) w.onerror = w.onmessageerror = w.onmessage = null;
+      return ex;
+    } catch (err) {
+      helpers.forEach(w => w.terminate());
+      runTask = null;
+      mtError = String(err && err.message || err);
+      console.warn(name + ": falling back to single thread:", mtError);
+    } finally {
+      clearTimeout(timeout);
+      if (src) URL.revokeObjectURL(src);
+    }
+  }
+  const ex = new WebAssembly.Instance(new WebAssembly.Module(m.wasm), { env: { now } }).exports;
+  MEM = ex.memory;
+  return ex;
+}
+  </script>
+
+  <script id="helper-src" type="text/plain">
+onmessage = ev => {
+  const w = ev.data;
+  const e = new WebAssembly.Instance(w.mod, {
+    env: { memory: w.memory, now: () => performance.now() / 1000, parallel_for: () => { throw new Error("nested parallel step"); } }
+  }).exports;
+  e.__stack_pointer.value = w.top;
+  e.__wasm_init_tls(w.tls);
+  postMessage("up");
+  const ctl = w.ctl, runTask = e[w.name + "_web_task"];
+  let seen = 0;
+  for (;;) {
+    for (let k = 0; Atomics.load(ctl, 0) === seen; k++) {
+      if (k > w.spin) Atomics.wait(ctl, 0, seen);
+    }
+    seen = Atomics.load(ctl, 0);
+    const n = ctl[1], task = ctl[4], ctx = ctl[5];
+    for (;;) {
+      const i = Atomics.add(ctl, 2, 1);
+      if (i >= n) break;
+      runTask(task, ctx, i);
+    }
+    Atomics.add(ctl, 3, 1);
+    Atomics.notify(ctl, 3);
+  }
+};
+  </script>
+
+  <script id="worker-src" type="text/plain">
+let x = null;
+const models = {};
+let S = 0, M = 0;
+let vad = null, para = null, usePara = true;
+let ctxBias = { title: "", description: "", caption: "", score: 1.5 };
+
+function put(b) { const p = x.tinyasr_alloc(b.length); mem().set(b, p); return [p, b.length]; }
+function cstr(s) { return put(new TextEncoder().encode((s || "") + "\0")); }
+function free([p, n]) { x.tinyasr_dealloc(p, n); }
+function withPcm(a, f) {
+  const p = x.tinyasr_alloc(a.length * 4);
+  new Float32Array(MEM.buffer, p, a.length).set(a);
+  try { return f(p); } finally { x.tinyasr_dealloc(p, a.length * 4); }
+}
+
+function applyPara(m) {
+  if (!x || !m) return;
+  if (usePara && para) {
+    const pb = put(para), pe = x.tinyasr_alloc(256);
+    x.tinyasr_set_para(m, pb[0], pb[1], pe, 256);
+    free(pb); x.tinyasr_dealloc(pe, 256);
+  } else {
+    x.tinyasr_set_para(m, 0, 0, 0, 0);
+  }
+}
+
+function applySessionContext(s) {
+  if (!s || !x.tinyasr_session_set_context) return;
+  const has = ctxBias.title || ctxBias.description || ctxBias.caption;
+  if (!has) { x.tinyasr_session_set_context(s, 0, 0, 0, 0); return; }
+  const t = cstr(ctxBias.title), d = cstr(ctxBias.description), c = cstr(ctxBias.caption);
+  x.tinyasr_session_set_context(s, t[0], d[0], c[0], ctxBias.score || 0);
+  free(t); free(d); free(c);
+}
+
+function applyFileContext(f) {
+  if (!f || !x.tinyasr_file_set_context) return;
+  const has = ctxBias.title || ctxBias.description || ctxBias.caption;
+  if (!has) { x.tinyasr_file_set_context(f, 0, 0, 0, 0); return; }
+  const t = cstr(ctxBias.title), d = cstr(ctxBias.description), c = cstr(ctxBias.caption);
+  x.tinyasr_file_set_context(f, t[0], d[0], c[0], ctxBias.score || 0);
+  free(t); free(d); free(c);
+}
+
+function load(file, buf) {
+  if (models[file]) return;
+  const a = put(new Uint8Array(buf)), v = put(vad), err = x.tinyasr_alloc(256);
+  const m = x.tinyasr_load(a[0], a[1], v[0], v[1], err, 256);
+  free(a); free(v);
+  const e = str(err); x.tinyasr_dealloc(err, 256);
+  if (!m) throw new Error(e || "Could not load " + file);
+  applyPara(m);
+  if (H) x.tinyasr_set_parallel_for(m, x.tinyasr_web_parallel_for(), 0, H + 1);
+  models[file] = m;
+}
+
+function create(make, lang) {
+  const l = cstr(lang || ""), err = x.tinyasr_alloc(512);
+  mem()[err] = 0;
+  const p = make(l[0], err, 512), e = str(err);
+  free(l); x.tinyasr_dealloc(err, 512);
+  if (!p) throw new Error(e || "Could not start recognition");
+  return p;
+}
+
+function stop() {
+  if (!S) return;
+  const res = str(x.tinyasr_session_finish(S));
+  postMessage({ type: "events", ev: res ? JSON.parse(res) : [] });
+  x.tinyasr_session_free(S);
+  S = 0;
+}
+
+onmessage = async ev => {
+  const m = ev.data;
+  try {
+    if (m.type === "init") {
+      vad = new Uint8Array(m.vad);
+      para = m.para ? new Uint8Array(m.para) : null;
+      usePara = m.usePara !== false;
+      x = await instantiate(m, "tinyasr");
+      postMessage({
+        type: "ready",
+        threads: H + 1,
+        mtError,
+        coi: !!self.crossOriginIsolated,
+        sab: typeof SharedArrayBuffer === "function",
+        version: x.tinyasr_version ? x.tinyasr_version() : 0,
+        relaxed: !!m.relaxedUsed
+      });
+    } else if (m.type === "unload") {
+      if (S) { x.tinyasr_session_free(S); S = 0; }
+      const target = m.file ? [m.file] : Object.keys(models);
+      let count = 0;
+      for (const k of target) {
+        if (models[k]) {
+          if (x.tinyasr_free) x.tinyasr_free(models[k]);
+          delete models[k];
+          count++;
+        }
+      }
+      if (M && !Object.values(models).includes(M)) M = 0;
+      postMessage({ type: "unloaded", files: target, count });
+    } else if (m.type === "model") {
+      const t = performance.now();
+      load(m.file, m.buf);
+      postMessage({ type: "loaded", file: m.file, ms: performance.now() - t });
+    } else if (m.type === "setPara") {
+      usePara = !!m.enabled;
+      if (!S) Object.values(models).forEach(applyPara);
+      postMessage({ type: "paraUpdated", enabled: usePara });
+    } else if (m.type === "setContext") {
+      ctxBias = m.ctx || { title: "", description: "", caption: "", score: 1.5 };
+      if (S) applySessionContext(S);
+      postMessage({ type: "contextUpdated" });
+    } else if (m.type === "start") {
+      stop();
+      M = models[m.file];
+      const beam = m.beam ?? 4;
+      const lowCpu = m.lowCpu ? 1 : 0;
+      S = create((l, err, n) => x.tinyasr_session_new(M, l, x.tinyasr_clock(), beam, lowCpu, err, n), m.lang);
+      applySessionContext(S);
+    } else if (m.type === "replay") {
+      if (S) { x.tinyasr_session_free(S); S = 0; }
+      M = models[m.file];
+      const beam = m.beam ?? 4;
+      const lowCpu = m.lowCpu ? 1 : 0;
+      S = create((l, err, n) => x.tinyasr_session_new(M, l, x.tinyasr_clock(), beam, lowCpu, err, n), m.lang);
+      applySessionContext(S);
+      const outEv = [];
+      for (const c of m.chunks) {
+        const raw = str(withPcm(c, p => x.tinyasr_session_push(S, p, c.length)));
+        if (raw) outEv.push(...JSON.parse(raw));
+      }
+      postMessage({ type: "events", reset: true, ev: outEv });
+      if (m.finish) stop();
+    } else if (m.type === "audio") {
+      if (S) {
+        const raw = str(withPcm(m.x, p => x.tinyasr_session_push(S, p, m.x.length)));
+        if (raw) postMessage({ type: "events", ev: JSON.parse(raw) });
+      }
+    } else if (m.type === "stop") {
+      stop();
+      postMessage({ type: "stopped" });
+    } else if (m.type === "file") {
+      stop();
+      const jobId = m.jobId || "main";
+      const t = performance.now();
+      const totalSec = m.x.length / 16000;
+      const beam = m.beam ?? 4;
+      const f = create((l, err, n) => x.tinyasr_file_new(models[m.file], l, beam, err, n), m.lang);
+      applyFileContext(f);
+      const drain = () => {
+        for (let r; (r = x.tinyasr_file_next(f));) {
+          const words = JSON.parse(str(r));
+          postMessage({ type: "filewords", jobId, words });
+          postMessage({
+            type: "progress",
+            jobId,
+            done: totalSec > 0 ? Math.min(1, x.tinyasr_file_position(f) / totalSec) : 1,
+            lang: str(x.tinyasr_file_lang(f))
+          });
+        }
+      };
+      for (let off = 0; off < m.x.length; off += 80000) {
+        const ch = m.x.subarray(off, Math.min(off + 80000, m.x.length));
+        withPcm(ch, p => x.tinyasr_file_push(f, p, ch.length));
+        drain();
+      }
+      x.tinyasr_file_finish(f);
+      drain();
+      const lang = str(x.tinyasr_file_lang(f));
+      x.tinyasr_file_free(f);
+      const elapsedSec = (performance.now() - t) / 1000;
+      postMessage({
+        type: "filedone",
+        jobId,
+        rtf: totalSec > 0 ? elapsedSec / totalSec : 0,
+        elapsedSec,
+        durationSec: totalSec,
+        lang
+      });
+    }
+  } catch (err) {
+    postMessage({ type: "error", jobId: m.jobId || "main", text: String(err && err.stack || err) });
+  }
+};
+  </script>
+
+  <script id="lid-src" type="text/plain">
+let ex, h, n;
+onmessage = async ev => {
+  const m = ev.data;
+  try {
+    if (m.type === "init") {
+      ex = await instantiate(m, "tinyasr");
+      const b = new Uint8Array(m.model), p = ex.tinylid_alloc(b.length);
+      mem().set(b, p);
+      h = ex.tinylid_load(p, b.length);
+      ex.tinylid_dealloc(p, b.length);
+      if (H) ex.tinylid_set_parallel_for(h, ex.tinyasr_web_parallel_for(), 0, H + 1);
+      n = ex.tinylid_num_languages(h);
+      const langs = [];
+      for (let i = 0; i < n; i++) langs.push(str(ex.tinylid_language(h, i)));
+      postMessage({ type: "ready", langs, threads: H + 1 });
+    } else if (m.type === "predict") {
+      const a = ex.tinylid_alloc(m.x.length * 4), o = ex.tinylid_alloc(n * 4);
+      new Float32Array(MEM.buffer, a, m.x.length).set(m.x);
+      const predict = H ? ex.tinylid_predict_parallel : ex.tinylid_predict;
+      const rc = predict(h, a, m.x.length, 16000, 0, o);
+      const probs = new Float32Array(MEM.buffer, o, n).slice();
+      ex.tinylid_dealloc(a, m.x.length * 4);
+      ex.tinylid_dealloc(o, n * 4);
+      postMessage({ type: "probs", id: m.id, probs: rc === 0 ? probs : null });
+    }
+  } catch (err) {
+    postMessage({ type: "error", text: String(err && err.stack || err) });
+  }
+};
+  </script>
+
+  <script src="app.js"></script>
+</body>
+</html>

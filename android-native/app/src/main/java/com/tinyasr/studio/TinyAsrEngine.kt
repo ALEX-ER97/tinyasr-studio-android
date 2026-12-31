@@ -1,0 +1,203 @@
+package com.tinyasr.studio
+
+import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.io.File
+import java.util.zip.GZIPInputStream
+
+data class WordToken(val text: String, val start: Double, val end: Double, val join: Boolean = false)
+
+/**
+ * Kotlin JNI wrapper around the official Rust TinyASR C-API (libtinyasr.a).
+ * Bundles ONLY Hindi (hi-mr-ur.tzf.gz) and English (en-ru-uk.tzf.gz) packs
+ * plus Silero VAD, tinylid, and tinypar.
+ */
+class TinyAsrEngine(private val context: Context) {
+
+    init {
+        System.loadLibrary("tinyasr_jni")
+    }
+
+    private val modelDir = File(context.filesDir, "tinyasr_models")
+    private var hiHandle: Long = 0
+    private var enHandle: Long = 0
+    private var lidHandle: Long = 0
+
+    @Volatile private var activeThreads: Int = 2
+    @Volatile private var useTinypar: Boolean = true
+
+    // Context biasing
+    var ctxTitle: String = ""
+    var ctxDesc: String = ""
+    var ctxCaption: String = ""
+    var ctxScore: Float = 1.5f
+
+    private external fun nativeVersion(): Int
+    private external fun nativeLoadModel(asrPath: String, vadPath: String, paraPath: String, threads: Int): Long
+    private external fun nativeSetThreads(handle: Long, threads: Int)
+    private external fun nativeSetPara(handle: Long, paraPath: String): Int
+    private external fun nativeFreeModel(handle: Long)
+
+    private external fun nativeSessionNew(modelHandle: Long, lang: String, beam: Int, lowCpu: Int): Long
+    private external fun nativeSessionSetContext(sHandle: Long, title: String, desc: String, caption: String, score: Float)
+    private external fun nativeSessionPush(sHandle: Long, pcm: FloatArray): String
+    private external fun nativeSessionFinish(sHandle: Long): String
+    private external fun nativeSessionFree(sHandle: Long)
+
+    private external fun nativeFileNew(modelHandle: Long, lang: String, beam: Int): Long
+    private external fun nativeFileSetContext(fHandle: Long, title: String, desc: String, caption: String, score: Float)
+    private external fun nativeFilePush(fHandle: Long, pcm: FloatArray, offset: Int, length: Int)
+    private external fun nativeFileFinish(fHandle: Long)
+    private external fun nativeFileNext(fHandle: Long): String?
+    private external fun nativeFileProgress(fHandle: Long): Float
+    private external fun nativeFileFree(fHandle: Long)
+
+    private external fun nativeLidLoad(lidPath: String, vadPath: String, threads: Int): Long
+    private external fun nativeLidDetect(lidHandle: Long, pcm: FloatArray, candidates: String): String
+    private external fun nativeLidFree(lidHandle: Long)
+
+    fun version(): Int = nativeVersion()
+
+    fun isHiLoaded(): Boolean = hiHandle != 0L
+    fun isEnLoaded(): Boolean = enHandle != 0L
+
+    /** Unpacks gzipped model assets once to app internal storage (streams directly from disk to keep RAM low). */
+    private suspend fun ensureUnpacked(assetGzName: String, outName: String): File = withContext(Dispatchers.IO) {
+        modelDir.mkdirs()
+        val out = File(modelDir, outName)
+        if (out.exists() && out.length() > 1024L) return@withContext out
+        val tmp = File(modelDir, "$outName.tmp")
+        context.assets.open("models/$assetGzName").use { raw ->
+            GZIPInputStream(raw).use { gz ->
+                tmp.outputStream().use { fos -> gz.copyTo(fos, 256 * 1024) }
+            }
+        }
+        tmp.renameTo(out)
+        out
+    }
+
+    suspend fun loadPack(pack: String, threads: Int = activeThreads, tinypar: Boolean = useTinypar): Boolean =
+        withContext(Dispatchers.IO) {
+            activeThreads = threads
+            useTinypar = tinypar
+            val vad = ensureUnpacked("silero_vad.onnx.gz", "silero_vad.onnx")
+            val paraPath = if (tinypar) ensureUnpacked("tinypar.tpar.gz", "tinypar.tpar").absolutePath else ""
+            when (pack) {
+                "hi" -> {
+                    if (hiHandle != 0L) return@withContext true
+                    val asr = ensureUnpacked("hi-mr-ur.tzf.gz", "hi-mr-ur.tzf")
+                    hiHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, threads)
+                    hiHandle != 0L
+                }
+                "en" -> {
+                    if (enHandle != 0L) return@withContext true
+                    val asr = ensureUnpacked("en-ru-uk.tzf.gz", "en-ru-uk.tzf")
+                    enHandle = nativeLoadModel(asr.absolutePath, vad.absolutePath, paraPath, threads)
+                    enHandle != 0L
+                }
+                else -> false
+            }
+        }
+
+    suspend fun detectLanguage(pcm16k: FloatArray): Pair<String, Float>? = withContext(Dispatchers.IO) {
+        if (lidHandle == 0L) {
+            val vad = ensureUnpacked("silero_vad.onnx.gz", "silero_vad.onnx")
+            val lid = ensureUnpacked("tinylid.bin.gz", "tinylid.bin")
+            lidHandle = nativeLidLoad(lid.absolutePath, vad.absolutePath, activeThreads)
+        }
+        if (lidHandle == 0L) return@withContext null
+        val res = nativeLidDetect(lidHandle, pcm16k, "hi,en")
+        if (res.isBlank()) return@withContext null
+        val parts = res.split(":")
+        val lang = parts.getOrNull(0) ?: return@withContext null
+        val prob = parts.getOrNull(1)?.toFloatOrNull() ?: 0f
+        lang to prob
+    }
+
+    fun setThreads(threads: Int) {
+        activeThreads = threads
+        if (hiHandle != 0L) nativeSetThreads(hiHandle, threads)
+        if (enHandle != 0L) nativeSetThreads(enHandle, threads)
+    }
+
+    suspend fun setParagraphs(enabled: Boolean) = withContext(Dispatchers.IO) {
+        useTinypar = enabled
+        val path = if (enabled) ensureUnpacked("tinypar.tpar.gz", "tinypar.tpar").absolutePath else ""
+        if (hiHandle != 0L) nativeSetPara(hiHandle, path)
+        if (enHandle != 0L) nativeSetPara(enHandle, path)
+    }
+
+    private fun handleForLang(lang: String): Long = if (lang == "en") enHandle else hiHandle
+
+    fun startSession(lang: String, beam: Int, lowCpu: Boolean): Long {
+        val mh = handleForLang(lang)
+        val s = nativeSessionNew(mh, lang, beam, if (lowCpu) 1 else 0)
+        if (s != 0L && (ctxTitle.isNotBlank() || ctxDesc.isNotBlank() || ctxCaption.isNotBlank())) {
+            nativeSessionSetContext(s, ctxTitle, ctxDesc, ctxCaption, ctxScore)
+        }
+        return s
+    }
+
+    fun pushSessionAudio(session: Long, pcm: FloatArray): String = nativeSessionPush(session, pcm)
+    fun finishSession(session: Long): String = nativeSessionFinish(session)
+    fun freeSession(session: Long) = nativeSessionFree(session)
+
+    suspend fun transcribeFile(
+        pcm16k: FloatArray,
+        lang: String,
+        beam: Int,
+        onProgress: (Float) -> Unit,
+        onWords: (List<WordToken>) -> Unit,
+    ): Double = withContext(Dispatchers.IO) {
+        val pack = if (lang == "en") "en" else "hi"
+        loadPack(pack, activeThreads, useTinypar)
+        val mh = handleForLang(lang)
+        val fh = nativeFileNew(mh, lang, beam)
+        require(fh != 0L) { "Could not start TinyASR file transcription for $lang" }
+        if (ctxTitle.isNotBlank() || ctxDesc.isNotBlank() || ctxCaption.isNotBlank()) {
+            nativeFileSetContext(fh, ctxTitle, ctxDesc, ctxCaption, ctxScore)
+        }
+        val t0 = System.nanoTime()
+        try {
+            val chunk = 80_000
+            var off = 0
+            while (off < pcm16k.size) {
+                val len = minOf(chunk, pcm16k.size - off)
+                nativeFilePush(fh, pcm16k, off, len)
+                drainFile(fh, onWords)
+                onProgress(nativeFileProgress(fh).coerceIn(0f, 1f))
+                off += len
+            }
+            nativeFileFinish(fh)
+            drainFile(fh, onWords)
+            onProgress(1f)
+        } finally {
+            nativeFileFree(fh)
+        }
+        val elapsedSec = (System.nanoTime() - t0) / 1e9
+        val audioSec = pcm16k.size / 16000.0
+        if (elapsedSec > 0) audioSec / elapsedSec else 0.0
+    }
+
+    private fun drainFile(fh: Long, onWords: (List<WordToken>) -> Unit) {
+        while (true) {
+            val raw = nativeFileNext(fh) ?: break
+            val arr = JSONArray(raw)
+            if (arr.length() == 0) continue
+            val out = ArrayList<WordToken>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(WordToken(o.getString("text"), o.optDouble("start", 0.0), o.optDouble("end", 0.0), o.optBoolean("join", false)))
+            }
+            onWords(out)
+        }
+    }
+
+    fun freeRam() {
+        if (hiHandle != 0L) { nativeFreeModel(hiHandle); hiHandle = 0L }
+        if (enHandle != 0L) { nativeFreeModel(enHandle); enHandle = 0L }
+        if (lidHandle != 0L) { nativeLidFree(lidHandle); lidHandle = 0L }
+    }
+}
